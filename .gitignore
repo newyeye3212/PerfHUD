@@ -1,0 +1,35 @@
+# Local configuration and logs
+config.json
+config.local.json
+perfhud.log
+*.log
+
+# Personal runtime data
+reports/
+screenshots/
+preview/
+backups/
+src_bak_*/
+
+# Build outputs and historical binaries
+bin/
+obj/
+*.exe
+*.pdb
+PerfHUD_v*_new.exe
+PerfHUD_v*_running.exe
+PerfHUD_v*_完整版.zip
+PerfHUD_v*_分享版.zip
+PerfHUD_完整版/
+PerfHUD_分享版/
+
+# Third-party binaries / tools (install separately or fetch from official sources)
+HWiNFO/
+RTSS/
+*.dll
+
+# IDE and OS files
+.vs/
+*.user
+Thumbs.db
+Desktop.ini
