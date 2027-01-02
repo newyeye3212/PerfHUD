@@ -12,16 +12,16 @@ namespace PerfHud
 {
     class ReportColorTable : ProfessionalColorTable
     {
-        public override Color MenuBorder { get { return Color.FromArgb(64, 64, 64); } }
-        public override Color ToolStripDropDownBackground { get { return Color.FromArgb(20, 20, 20); } }
-        public override Color ImageMarginGradientBegin { get { return Color.FromArgb(20, 20, 20); } }
-        public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(20, 20, 20); } }
-        public override Color ImageMarginGradientEnd { get { return Color.FromArgb(20, 20, 20); } }
-        public override Color MenuItemSelected { get { return Color.FromArgb(44, 44, 44); } }
-        public override Color MenuItemSelectedGradientBegin { get { return Color.FromArgb(44, 44, 44); } }
-        public override Color MenuItemSelectedGradientEnd { get { return Color.FromArgb(44, 44, 44); } }
-        public override Color MenuItemBorder { get { return Color.FromArgb(66, 66, 66); } }
-        public override Color ToolStripBorder { get { return Color.FromArgb(64, 64, 64); } }
+        public override Color MenuBorder { get { return Theme.G(64); } }
+        public override Color ToolStripDropDownBackground { get { return Theme.G(20); } }
+        public override Color ImageMarginGradientBegin { get { return Theme.G(20); } }
+        public override Color ImageMarginGradientMiddle { get { return Theme.G(20); } }
+        public override Color ImageMarginGradientEnd { get { return Theme.G(20); } }
+        public override Color MenuItemSelected { get { return Theme.G(44); } }
+        public override Color MenuItemSelectedGradientBegin { get { return Theme.G(44); } }
+        public override Color MenuItemSelectedGradientEnd { get { return Theme.G(44); } }
+        public override Color MenuItemBorder { get { return Theme.G(66); } }
+        public override Color ToolStripBorder { get { return Theme.G(64); } }
     }
 
     public class PerformanceReportView : Control
@@ -51,7 +51,11 @@ namespace PerfHud
         static readonly Color ChartViolet = Color.FromArgb(167, 139, 250);
         int loadedRevision = -1;
         long lastLiveStamp = -1;
+        int lastLiveSamples = -1;
+        bool lastLiveCap = false;
+        bool showLiveOverview = true; // v3.05: 对局进行中默认显示当前游戏与采集状态，不把旧历史报告置顶
         string autoLiveKey = "";
+        bool selectNewestAfterLive = false; // v2.73: one-shot draw after the live session finishes
         // v2.43: 日历视图（按天聚合分析报告）
         DateTime calMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
         DateTime calDay = DateTime.Today;
@@ -177,7 +181,8 @@ namespace PerfHud
                 calInit = true;
             }
             int idx = -1;
-            if (autoPickLive) idx = 0;
+            if (selectNewestAfterLive && sessions.Count > 0) { idx = 0; selectNewestAfterLive = false; } // v2.73: show the just-finished report once
+            if (idx < 0 && autoPickLive) idx = 0;
             if (idx < 0 && pendingSelectPath.Length > 0)
             {
                 for (int i = 0; i < sessions.Count; i++)
@@ -264,6 +269,7 @@ namespace PerfHud
         {
             int n = sorted.Count;
             if (n == 0) return 0;
+            pct = FrameStats.EffectiveLowPct(pct);
             int k = (int)Math.Ceiling(n * pct);
             if (k < 1) k = 1;
             if (k > n) k = n;
@@ -282,6 +288,7 @@ namespace PerfHud
             for (int k = idx - win + 1; k <= idx; k++) { double f = smp[k].Fps; if (PerformanceReportStore.Valid(f) && f > 0) vals.Add(f); }
             if (vals.Count < 2) return double.NaN;
             vals.Sort();
+            pct = FrameStats.EffectiveLowPct(pct);
             int take = (int)Math.Ceiling(vals.Count * pct);
             if (take < 1) take = 1;
             if (take > vals.Count) take = vals.Count;
@@ -292,14 +299,55 @@ namespace PerfHud
 
         static bool IsLowMetric(string id) { return id == "fps_low1" || id == "fps_low01"; }
 
+        int ReportSmoothRadius()
+        {
+            if (core == null || core.Cfg == null) return 0;
+            int r = core.Cfg.ReportSmoothRadius;
+            return r < 0 ? 0 : (r > 3 ? 3 : r);
+        }
+
+        double SmoothFpsAt(List<ReportSample> smp, int idx, int lo, int hi)
+        {
+            if (smp == null || idx < 0 || idx >= smp.Count) return double.NaN;
+            double raw = smp[idx].Fps;
+            int radius = ReportSmoothRadius();
+            if (radius <= 0) return raw;
+            double sum = 0; int n = 0;
+            int a = Math.Max(lo, idx - radius), b = Math.Min(hi, idx + radius);
+            for (int k = a; k <= b; k++)
+            {
+                double f = smp[k].Fps;
+                if (PerformanceReportStore.Valid(f) && f > 0) { sum += f; n++; }
+            }
+            return n > 0 ? sum / n : raw;
+        }
+
+        double SmoothLowAt(List<ReportSample> smp, int segLo, int segHi, int idx, bool low1)
+        {
+            if (smp == null || idx < 0 || idx >= smp.Count) return double.NaN;
+            double raw = low1 ? smp[idx].Low1Fps : smp[idx].Low01Fps;
+            if (!PerformanceReportStore.Valid(raw) || raw <= 0)
+                return RollingLowAt(smp, segLo, idx, low1 ? 0.01 : 0.001); // 旧报告没有逐秒 Low 字段时保持旧显示
+            int radius = ReportSmoothRadius();
+            if (radius <= 0) return raw;
+            double sum = 0; int n = 0;
+            int a = Math.Max(segLo, idx - radius), b = Math.Min(segHi, idx + radius);
+            for (int k = a; k <= b; k++)
+            {
+                double v = low1 ? smp[k].Low1Fps : smp[k].Low01Fps;
+                if (PerformanceReportStore.Valid(v) && v > 0) { sum += v; n++; }
+            }
+            return n > 0 ? sum / n : raw;
+        }
+
         double MetricValueAt(int mi, SessionReport r, int sampleIdx)
         {
             MetricDef m = ReportMetrics.All[mi];
+            int segLo, segHi; GetSegRange(r, out segLo, out segHi);
             if (IsLowMetric(m.Id))
-            {
-                int a, b; GetSegRange(r, out a, out b);
-                return RollingLowAt(r.Samples, a, sampleIdx, m.Id == "fps_low1" ? 0.01 : 0.001);
-            }
+                return SmoothLowAt(r.Samples, segLo, segHi, sampleIdx, m.Id == "fps_low1");
+            if (m.Id == "fps")
+                return SmoothFpsAt(r.Samples, sampleIdx, segLo, segHi);
             return m.Get != null ? m.Get(r.Samples[sampleIdx]) : double.NaN;
         }
 
@@ -368,9 +416,16 @@ namespace PerfHud
                 for (int li = 0; li < 2; li++)
                 {
                     double sum = 0, mn = double.MaxValue, mx = double.MinValue; int cnt = 0;
+                    // v2.72: prefer the stored per-second Low values (same source as the curve); fall back to legacy rolling calc only for old reports
+                    bool useStored = false;
                     for (int i = a; i <= b; i += step)
                     {
-                        double lv = RollingLowAt(r.Samples, a, i, lowPcts[li]);
+                        double sv = li == 0 ? r.Samples[i].Low1Fps : r.Samples[i].Low01Fps;
+                        if (PerformanceReportStore.Valid(sv)) { useStored = true; break; }
+                    }
+                    for (int i = a; i <= b; i += step)
+                    {
+                        double lv = useStored ? (li == 0 ? r.Samples[i].Low1Fps : r.Samples[i].Low01Fps) : RollingLowAt(r.Samples, a, i, lowPcts[li]);
                         if (!PerformanceReportStore.Valid(lv)) continue;
                         sum += lv; cnt++; if (lv < mn) mn = lv; if (lv > mx) mx = lv;
                     }
@@ -418,32 +473,50 @@ namespace PerfHud
 
         public void RefreshData(bool force)
         {
+            long prevLiveStamp = lastLiveStamp;
             long liveStamp = core != null ? core.CurrentSessionStamp : 0L;
             bool liveChanged = liveStamp != lastLiveStamp;
-            if (liveChanged) lastLiveStamp = liveStamp;
+            if (liveChanged)
+            {
+                lastLiveStamp = liveStamp;
+                // v2.73: live session just ended -> after the report is saved, auto-select and draw it once
+                if (prevLiveStamp != 0 && liveStamp == 0) selectNewestAfterLive = true;
+                if (liveStamp != 0) showLiveOverview = true; // 新对局开始自动回到当前对局视图
+            }
             if (force) { StartLoad(true, true, true); return; }
             if (sessions.Count == 0) { StartLoad(false, true, false); return; }
             if (loading) return;
-            SessionReport cur = CurrentReport;
             bool revChanged = core.ReportRevision != loadedRevision;
-            // v2.42: game start/exit changes the live session; reload so 当前对局 appears in the report list
-            if (revChanged || liveChanged || (cur != null && cur.Live)) StartLoad(false, false, false); // silent background refresh
+            if (core != null && core.Cfg.LiveReportDraw)
+            {
+                // v3.04: 实时绘图开关开启时才随样本刷新实时报告；默认关闭，结束后统一生成并绘制
+                int liveSamples = core.CurrentLiveSampleCount;
+                bool liveCap = core.CurrentLiveChartCapture;
+                bool liveDataChanged = liveSamples != lastLiveSamples || liveCap != lastLiveCap;
+                if (liveDataChanged) { lastLiveSamples = liveSamples; lastLiveCap = liveCap; }
+                if (revChanged || liveChanged || liveDataChanged) StartLoad(false, false, false);
+            }
+            else
+            {
+                lastLiveSamples = -1; lastLiveCap = false;
+                if (revChanged || liveChanged) StartLoad(false, false, false); // v3.04: 默认对局中只做内存采样，结束后统一生成并绘制报告
+            }
         }
 
         public void TickFromPanel()
         {
             long now = NowMs();
             if (statusMsg.Length > 0 && now > statusUntil) { statusMsg = ""; Invalidate(); }
-            if (now - lastDataTick < 1500) return; // v2.32: 800ms -> 1500ms, avoid heavy live-report rebuilds stuttering the UI
+            long minTickMs = (core != null && core.Cfg.LiveReportDraw) ? 500 : 1500; if (now - lastDataTick < minTickMs) return; // v3.04: 实时绘图开启时 2Hz 检查样本，否则低频检查会话切换
             lastDataTick = now;
             RefreshData(false);
-            SessionReport cur = CurrentReport;
-            if ((cur != null && cur.Live) || (tab == 4 && core.CurrentSessionStamp != 0)) Invalidate();
         }
 
         // ---------------- hit rectangles (logical 874 x 622) ----------------
-        RectangleF TabRect(int i) { return new RectangleF(14 + i * 98, 64, 92, 32); }
+        RectangleF TabRect(int i) { return new RectangleF(14 + i * 94, 64, 88, 32); } // v3.06: 给右侧“实时绘图”开关让位
+        RectangleF LiveDrawToggleRect() { return new RectangleF(486, 67, 104, 24); } // v3.06: 对局中实时绘图开关
         RectangleF SampleToggleRect() { return new RectangleF(688, 67, 170, 24); }   // v2.38: 性能报告页“是否启用采样”开关
+        RectangleF DeleteLogRect() { return new RectangleF(596, 67, 84, 24); }        // v2.80: 删除运行日志
         string SampleTargetGame()
         {
             if (core != null && !string.IsNullOrEmpty(core.CurrentGameName)) return core.CurrentGameName;
@@ -548,15 +621,15 @@ namespace PerfHud
         void Card(Graphics g, RectangleF lr)
         {
             RectangleF r = R(lr.X, lr.Y, lr.Width, lr.Height);
-            UiDraw.FillRoundGradient(g, r, S(12), Color.FromArgb(26, 26, 26), Color.FromArgb(19, 19, 19), 90f);
-            UiDraw.DrawRound(g, r, S(12), Color.FromArgb(43, 43, 43), Math.Max(1f, scale));
+            UiDraw.FillRoundGradient(g, r, S(12), Theme.G(26), Theme.G(19), 90f);
+            UiDraw.DrawRound(g, r, S(12), Theme.G(43), Math.Max(1f, scale));
         }
 
         void Tile(Graphics g, RectangleF lr)
         {
             RectangleF r = R(lr.X, lr.Y, lr.Width, lr.Height);
-            UiDraw.FillRound(g, r, S(7), Color.FromArgb(21, 21, 21));
-            UiDraw.DrawRound(g, r, S(7), Color.FromArgb(43, 43, 43), Math.Max(1f, scale));
+            UiDraw.FillRound(g, r, S(7), Theme.G(21));
+            UiDraw.DrawRound(g, r, S(7), Theme.G(43), Math.Max(1f, scale));
         }
 
         void Text(Graphics g, string s, float px, bool bold, Color c, float x, float y)
@@ -634,8 +707,14 @@ namespace PerfHud
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             SessionReport r = CurrentReport;
-            PaintHeader(g, r);
+            if (ShouldShowLiveOverview()) PaintLiveHeader(g); else PaintHeader(g, r);
             PaintTabs(g);
+            if (ShouldShowLiveOverview())
+            {
+                PaintLiveSession(g);
+                PaintStatus(g);
+                return;
+            }
             if (tab == 4)
             {
                 PaintCalendar(g);
@@ -667,15 +746,15 @@ namespace PerfHud
                 g.FillRectangle(dim, 0, 0, Width, Height);
             float cx = Width / 2f, cy = Height / 2f - S(10);
             float rad = S(22);
-            using (Pen track = new Pen(Color.FromArgb(70, 70, 70), Math.Max(2f, S(4))))
+            using (Pen track = new Pen(Theme.G(70), Math.Max(2f, S(4))))
                 g.DrawEllipse(track, cx - rad, cy - rad, rad * 2, rad * 2);
             float ang = ((NowMs() - loadAnimStart) % 1000) / 1000f * 360f - 90f;
-            using (Pen arc = new Pen(Color.FromArgb(245, 245, 245), Math.Max(2.5f, S(4.5f))))
+            using (Pen arc = new Pen(Theme.G(245), Math.Max(2.5f, S(4.5f))))
             {
                 arc.StartCap = LineCap.Round; arc.EndCap = LineCap.Round;
                 g.DrawArc(arc, cx - rad, cy - rad, rad * 2, rad * 2, ang, 105f);
             }
-            using (Pen arc2 = new Pen(Color.FromArgb(150, 150, 150), Math.Max(1.5f, S(2.5f))))
+            using (Pen arc2 = new Pen(Theme.G(150), Math.Max(1.5f, S(2.5f))))
             {
                 arc2.StartCap = LineCap.Round; arc2.EndCap = LineCap.Round;
                 g.DrawArc(arc2, cx - rad * 0.55f, cy - rad * 0.55f, rad * 1.1f, rad * 1.1f, -ang * 0.7f, 70f);
@@ -686,18 +765,18 @@ namespace PerfHud
                 string t1 = "正在加载性能报告…";
                 string t2 = "读取报告库与采样数据（后台加载，不卡界面）";
                 float w1 = g.MeasureString(t1, ft).Width, w2 = g.MeasureString(t2, fs).Width;
-                using (SolidBrush b1 = new SolidBrush(Color.FromArgb(245, 245, 245)))
+                using (SolidBrush b1 = new SolidBrush(Theme.G(245)))
                     g.DrawString(t1, ft, b1, cx - w1 / 2f, cy + rad + S(18));
-                using (SolidBrush b2 = new SolidBrush(Color.FromArgb(150, 150, 150)))
+                using (SolidBrush b2 = new SolidBrush(Theme.G(150)))
                     g.DrawString(t2, fs, b2, cx - w2 / 2f, cy + rad + S(46));
             }
         }
 
         void PaintHeader(Graphics g, SessionReport r)
         {
-            using (LinearGradientBrush bg = new LinearGradientBrush(R(0, 0, VW, 58), Color.FromArgb(25, 25, 25), Color.FromArgb(16, 16, 16), 0f))
+            using (LinearGradientBrush bg = new LinearGradientBrush(R(0, 0, VW, 58), Theme.G(25), Theme.G(16), 0f))
                 g.FillRectangle(bg, R(0, 0, VW, 58));
-            using (Pen p = new Pen(Color.FromArgb(36, 36, 36), Math.Max(1f, scale)))
+            using (Pen p = new Pen(Theme.G(36), Math.Max(1f, scale)))
                 g.DrawLine(p, 0, S(58), S(VW), S(58));
             using (LinearGradientBrush acc = new LinearGradientBrush(R(14, 12, 3.5f, 34), Theme.Cyan, Theme.Violet, 90f))
                 g.FillRectangle(acc, R(14, 12, 3.5f, 34));
@@ -721,28 +800,118 @@ namespace PerfHud
             Text(g, title, 18f, true, Theme.Text, 26, 7);
             if (r.Live)
             {
-                Text(g, "● 实时采集", 10.5f, true, Theme.Green, 26 + Math.Min(292, titleW) + 10, 14);
+                bool liveCap = core != null && core.CurrentLiveChartCapture;
+                Text(g, liveCap ? "● 实时采集" : "● 实时统计", 10.5f, true, liveCap ? Theme.Green : Theme.Muted, 26 + Math.Min(292, titleW) + 10, 14);
             }
-            string meta = "开始 " + r.StartTime.ToString("yyyy-MM-dd HH:mm:ss") + "  ·  结束 " + r.EndTime.ToString("HH:mm:ss")
-                + "  ·  时长 " + PerformanceReportStore.DurationText(r.DurationSeconds)
+            // v3.11: 压缩时间/时长文案，保证分辨率、采样方式完整显示，不被右侧“历史报告”下拉截断
+            string datePart = r.StartTime.Date == DateTime.Today ? "" : (r.StartTime.ToString("MM-dd ") + " ");
+            string meta = datePart + r.StartTime.ToString("HH:mm:ss") + "–" + r.EndTime.ToString("HH:mm:ss")
+                + "  ·  " + CompactDuration(r.DurationSeconds)
                 + (r.ResolutionX > 0 ? ("  ·  " + r.ResolutionX + "×" + r.ResolutionY) : "")
-                + (r.NoChartData ? "  ·  未采集图像数据" : "  ·  每秒 1 次采样");
+                + (r.NoChartData ? "  ·  无图像数据" : "  ·  1Hz");
             using (Font mf = UiDraw.Font(scale, 10.4f, false))
-                Text(g, Truncate(g, meta, mf, 378), 10.4f, false, Theme.Muted, 26, 34);
+                Text(g, Truncate(g, meta, mf, 386), 10.4f, false, Theme.Muted, 26, 34);
 
             // session nav（v2.43: 下拉选择，不再用左右箭头）
             PaintNavChip(g, (selectedIndex + 1) + " / " + sessions.Count + (r.Live ? "  当前对局" : "  历史报告") + "  ▾", r.Live ? Theme.Green : Theme.Cyan);
             PaintSmallButton(g, ExportRect(), "导出 HTML", Theme.Cyan);
             PaintSmallButton(g, DirRect(), "打开目录", Theme.Sub);
             PaintSmallButton(g, RefreshRect(), "刷新", Theme.Sub);
-            PaintSmallButton(g, CancelMonitorRect(), "取消监控", Color.FromArgb(172, 172, 172));
+            PaintSmallButton(g, CancelMonitorRect(), "取消监控", Theme.G(172));
         }
 
+        // v3.05: 对局进行中（默认结束后绘图）的顶栏：显示当前运行游戏，不把旧历史报告放在顶部
+        void PaintLiveHeader(Graphics g)
+        {
+            using (LinearGradientBrush bg = new LinearGradientBrush(R(0, 0, VW, 58), Theme.G(25), Theme.G(16), 0f))
+                g.FillRectangle(bg, R(0, 0, VW, 58));
+            using (Pen p = new Pen(Theme.G(36), Math.Max(1f, scale)))
+                g.DrawLine(p, 0, S(58), S(VW), S(58));
+            using (LinearGradientBrush acc = new LinearGradientBrush(R(14, 12, 3.5f, 34), Theme.Cyan, Theme.Violet, 90f))
+                g.FillRectangle(acc, R(14, 12, 3.5f, 34));
+
+            string title = core.CurrentGameName ?? "当前运行游戏";
+            using (Font tf = UiDraw.Font(scale, 18f, true))
+                title = Truncate(g, title, tf, 368); // v3.06: 顶部状态文字已移除，标题可用宽度放宽到历史报告按钮左侧
+            Text(g, title, 18f, true, Theme.Text, 26, 7);
+            string stamp = core.CurrentSessionStamp > 0 ? new DateTime(core.CurrentSessionStamp).ToString("HH:mm:ss") : "--:--:--";
+            bool on = core.ChartCaptureFor(core.CurrentGameName);
+            string meta = "● 当前运行  ·  " + (on ? "采样中" : "采样已暂停") + "  ·  开始 " + stamp
+                + "  ·  已运行 " + PerformanceReportStore.DurationText(core.CurrentLiveElapsedSeconds);
+            using (Font mf = UiDraw.Font(scale, 10.4f, false))
+                Text(g, Truncate(g, meta, mf, 380), 10.4f, false, on ? Theme.Green : Theme.Muted, 26, 34); // v3.06: 第二行限制在 406 逻辑像素内，不进入右侧下拉区
+
+            PaintNavChip(g, "历史报告  " + sessions.Count + "  ▾", Theme.Cyan);
+            PaintSmallButton(g, ExportRect(), "导出 HTML", Theme.Dim);
+            PaintSmallButton(g, DirRect(), "打开目录", Theme.Sub);
+            PaintSmallButton(g, RefreshRect(), "刷新", Theme.Sub);
+            PaintSmallButton(g, CancelMonitorRect(), "取消监控", Theme.G(172));
+        }
+        // v3.05: 当前运行游戏 + 采集状态窗口（性能报告页对局进行中默认显示）
+        void PaintLiveSession(Graphics g)
+        {
+            string game = core.CurrentGameName ?? "未知游戏";
+            bool on = core.ChartCaptureFor(game);
+            double sec = core.CurrentLiveElapsedSeconds;
+            string stamp = core.CurrentSessionStamp > 0 ? new DateTime(core.CurrentSessionStamp).ToString("HH:mm:ss") : "--:--:--";
+
+            // 卡片 1：当前运行游戏
+            Card(g, new RectangleF(14, 106, 846, 150));
+            Text(g, "当前运行游戏", 10.4f, false, Theme.Muted, 34, 122);
+            string shownGame = game;
+            using (Font gf = UiDraw.Font(scale, 22f, true))
+                shownGame = Truncate(g, game, gf, 520);
+            Text(g, shownGame, 22f, true, Theme.Text, 34, 143);
+            Text(g, "已运行 " + PerformanceReportStore.DurationText(sec) + "  ·  开始 " + stamp, 10.8f, false, Theme.Sub, 34, 194);
+            double fps = core.CurrentLiveFps;
+            Text(g, "实时帧率  " + (fps > 0.5 && fps < 100000 ? Fmt(fps, "F0") + " FPS" : "--"), 11f, false, fps > 0.5 ? Theme.Cyan : Theme.Dim, 340, 194);
+
+            RectangleF pill = new RectangleF(668, 122, 170, 30);
+            RectangleF pr = R(pill.X, pill.Y, pill.Width, pill.Height);
+            UiDraw.FillRound(g, pr, S(15), on ? Color.FromArgb(22, 52, 40) : Theme.G(28));
+            UiDraw.DrawRound(g, pr, S(15), on ? Color.FromArgb(44, 110, 82) : Theme.G(72), Math.Max(1f, scale));
+            using (Font pf = UiDraw.Font(scale, 11f, true))
+                TextInRect(g, on ? "● 采样已开启" : "○ 采样已关闭", pf, on ? Theme.Green : Theme.Muted, pill, StringAlignment.Center, StringAlignment.Center, false);
+            Text(g, on ? "后台 1Hz 内存采样中" : "当前游戏不记录采样", 9.8f, false, on ? Theme.Green : Theme.Dim, 692, 160);
+
+            // 卡片 2：采集状态说明
+            Card(g, new RectangleF(14, 270, 846, 150));
+            Text(g, "采集状态", 10.4f, false, Theme.Muted, 34, 286);
+            if (on)
+            {
+                Text(g, "● 正在后台采样（仅写入内存，对局中不绘图）", 14.5f, true, Theme.Green, 34, 308);
+                Text(g, "正在记录：帧率 / 1% Low / 0.1% Low / 显卡与处理器状态", 10.8f, false, Theme.Sub, 34, 340);
+                Text(g, "对局结束后自动统一计算并绘制报告曲线，期间不占用 UI 绘制资源。", 10.8f, false, Theme.Muted, 34, 364);
+            }
+            else
+            {
+                Text(g, "○ 当前游戏采样已关闭", 14.5f, true, Theme.Muted, 34, 308);
+                Text(g, "关闭期间不记录帧率曲线与硬件状态，仅保留 OSD 与基础帧率统计。", 10.8f, false, Theme.Sub, 34, 340);
+                Text(g, "点击右上角「当前游戏采样：已关闭」可立即开启，无需重启软件。", 10.8f, false, Theme.Muted, 34, 364);
+            }
+
+            Text(g, "顶部「实时绘图」开关：关 = 结束后统一绘图（低开销）；开 = 对局中实时构建并绘制。", 10.2f, false, Theme.Dim, 34, 390);
+            // 卡片 3：说明与历史报告入口
+            Card(g, new RectangleF(14, 434, 846, 166));
+            Text(g, "当前对局", 10.4f, false, Theme.Muted, 34, 450);
+            Text(g, "这里只显示正在运行的游戏与采集状态，不会把旧历史报告放在顶部。", 12.2f, true, Theme.Text, 34, 474);
+            Text(g, "查看旧报告：点击顶部「历史报告 ▾」，选中后才会离开当前对局页面。", 10.8f, false, Theme.Sub, 34, 508);
+            Text(g, "对局结束后，本次报告会自动生成并排在历史报告第一位。", 10.8f, false, Theme.Sub, 34, 534);
+            Text(g, "快捷键：顶部右侧可切换当前游戏采样、取消监控或打开报告目录。", 10.8f, false, Theme.Dim, 34, 560);
+        }
+        static string CompactDuration(double sec)
+        {
+            int total = (int)Math.Round(Math.Max(0, sec));
+            int h = total / 3600, m = (total % 3600) / 60, s = total % 60;
+            if (h > 0) return h + "时" + m.ToString("00") + "分" + s.ToString("00") + "秒";
+            if (m > 0) return m + "分" + s.ToString("00") + "秒";
+            return s + "秒";
+        }
         void PaintSmallButton(Graphics g, RectangleF lr, string label, Color fg)
         {
             RectangleF rr = R(lr.X, lr.Y, lr.Width, lr.Height);
-            UiDraw.FillRound(g, rr, S(7), Color.FromArgb(27, 27, 27));
-            UiDraw.DrawRound(g, rr, S(7), Color.FromArgb(58, 58, 58), Math.Max(1f, scale));
+            UiDraw.FillRound(g, rr, S(7), Theme.G(27));
+            UiDraw.DrawRound(g, rr, S(7), Theme.G(58), Math.Max(1f, scale));
             using (Font f = UiDraw.Font(scale, 10.4f, false))
                 TextInRect(g, label, f, fg, lr, StringAlignment.Center, StringAlignment.Center, false);
         }
@@ -751,8 +920,8 @@ namespace PerfHud
         {
             RectangleF lr = NavRect();
             RectangleF rr = R(lr.X, lr.Y, lr.Width, lr.Height);
-            UiDraw.FillRound(g, rr, S(7), Color.FromArgb(27, 27, 27));
-            UiDraw.DrawRound(g, rr, S(7), Color.FromArgb(58, 58, 58), Math.Max(1f, scale));
+            UiDraw.FillRound(g, rr, S(7), Theme.G(27));
+            UiDraw.DrawRound(g, rr, S(7), Theme.G(58), Math.Max(1f, scale));
             using (Font f = UiDraw.Font(scale, 10f, false))
                 TextInRect(g, label, f, fg, lr, StringAlignment.Center, StringAlignment.Center, true);
         }
@@ -780,7 +949,7 @@ namespace PerfHud
 
         void PaintTabs(Graphics g)
         {
-            using (Pen basePen = new Pen(Color.FromArgb(38, 38, 38), Math.Max(1f, scale)))
+            using (Pen basePen = new Pen(Theme.G(38), Math.Max(1f, scale)))
                 g.DrawLine(basePen, S(14), S(95), S(860), S(95));
             for (int i = 0; i < TabNames.Length; i++)
             {
@@ -795,7 +964,26 @@ namespace PerfHud
                         g.FillRectangle(bg, R(bar.X, bar.Y, bar.Width, bar.Height));
                 }
             }
-            // v2.42: 当前游戏（实时）优先；没有实时游戏时才指向当前历史报告
+            // v3.06: 对局中实时绘图开关常驻标签栏，与“当前游戏采样”并排
+            {
+                bool liveDraw = core != null && core.Cfg != null && core.Cfg.LiveReportDraw;
+                RectangleF tr = LiveDrawToggleRect();
+                RectangleF rr = R(tr.X, tr.Y, tr.Width, tr.Height);
+                UiDraw.FillRound(g, rr, S(12), liveDraw ? Color.FromArgb(18, 44, 54) : Theme.G(27));
+                UiDraw.DrawRound(g, rr, S(12), liveDraw ? Theme.Cyan : Theme.G(70), Math.Max(1f, scale));
+                using (Font f = UiDraw.Font(scale, 9.6f, liveDraw))
+                    TextInRect(g, liveDraw ? "实时绘图：开" : "实时绘图：关", f, liveDraw ? Theme.Cyan : Theme.Muted, tr, StringAlignment.Center, StringAlignment.Center, false);
+            }
+            // v3.09: 报告页主删除按钮改为直接删除当前显示的报告；运行日志删除移到「历史报告」菜单
+            {
+                SessionReport curForDel = CurrentReport;
+                bool canDel = curForDel != null && !curForDel.Live && !ShouldShowLiveOverview();
+                RectangleF dr = R(DeleteLogRect().X, DeleteLogRect().Y, DeleteLogRect().Width, DeleteLogRect().Height);
+                UiDraw.FillRound(g, dr, S(8), canDel ? Color.FromArgb(54, 27, 27) : Theme.G(24));
+                UiDraw.DrawRound(g, dr, S(8), canDel ? Color.FromArgb(145, 90, 90) : Theme.G(62), Math.Max(1f, scale));
+                using (Font f = UiDraw.Font(scale, 9.4f, false))
+                    TextInRect(g, "删除报告", f, canDel ? Color.FromArgb(238, 124, 124) : Theme.Dim, DeleteLogRect(), StringAlignment.Center, StringAlignment.Center, false);
+            }            // v2.42: 当前游戏（实时）优先；没有实时游戏时才指向当前历史报告
             SessionReport curRep = CurrentReport;
             string curLive = core != null ? core.CurrentGameName : null;
             bool hasLive = !string.IsNullOrEmpty(curLive);
@@ -803,27 +991,24 @@ namespace PerfHud
             if (!string.IsNullOrEmpty(tg))
             {
                 bool on = core.ChartCaptureFor(tg);
-                if (hasLive)
-                {
-                    using (Font lf = UiDraw.Font(scale, 9.6f, false))
-                        TextInRect(g, Truncate(g, "● 正在记录  " + curLive, lf, 174), lf, on ? Theme.Green : Theme.Muted, new RectangleF(504, 69, 180, 20), StringAlignment.Far, StringAlignment.Center, false);
-                }
+                // v3.06: 顶部不再叠画第二行采样状态，状态已在当前对局卡片与右侧开关中显示，避免与标题/历史报告按钮重叠
+
                 RectangleF lr = SampleToggleRect();
                 RectangleF rr = R(lr.X, lr.Y, lr.Width, lr.Height);
                 string state = on ? "已开启" : "已关闭";
                 string label = (hasLive ? "当前游戏采样：" : "本报告采样：") + state;
                 if (on)
                 {
-                    UiDraw.FillRound(g, rr, S(12), Color.FromArgb(225, 225, 225));
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(20, 20, 20)))
+                    UiDraw.FillRound(g, rr, S(12), Theme.G(225));
+                    using (SolidBrush b = new SolidBrush(Theme.G(20)))
                     using (Font f = UiDraw.Font(scale, 10.2f, true))
                     using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
                         g.DrawString(label, f, b, rr, sf);
                 }
                 else
                 {
-                    UiDraw.FillRound(g, rr, S(12), Color.FromArgb(27, 27, 27));
-                    UiDraw.DrawRound(g, rr, S(12), Color.FromArgb(105, 105, 105), Math.Max(1f, scale));
+                    UiDraw.FillRound(g, rr, S(12), Theme.G(27));
+                    UiDraw.DrawRound(g, rr, S(12), Theme.G(105), Math.Max(1f, scale));
                     using (SolidBrush b = new SolidBrush(Theme.Muted))
                     using (Font f = UiDraw.Font(scale, 10.2f, false))
                     using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
@@ -886,15 +1071,15 @@ namespace PerfHud
         void PaintDisabledCard(Graphics g, RectangleF card, string title, string subtitle, string emptyText, string btnText, List<string> names)
         {
             RectangleF rr = R(card.X, card.Y, card.Width, card.Height);
-            UiDraw.FillRound(g, rr, S(9), Color.FromArgb(22, 22, 22));
-            UiDraw.DrawRound(g, rr, S(9), Color.FromArgb(45, 45, 45), Math.Max(1f, scale));
+            UiDraw.FillRound(g, rr, S(9), Theme.G(22));
+            UiDraw.DrawRound(g, rr, S(9), Theme.G(45), Math.Max(1f, scale));
             Text(g, title, 13.2f, true, Theme.Text, card.X + 18, card.Y + 14);
             Text(g, subtitle, 9.2f, false, Theme.Muted, card.X + 18, card.Y + 40);
             using (Font cf = UiDraw.Font(scale, 10.2f, true))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far, FormatFlags = StringFormatFlags.NoWrap })
             using (SolidBrush cb = new SolidBrush(Theme.Sub))
                 g.DrawString(names.Count + " 个", cf, cb, R(card.X + card.Width - 104, card.Y + 14, 86, 22), sf);
-            using (Pen sep = new Pen(Color.FromArgb(40, 40, 40), Math.Max(1f, scale)))
+            using (Pen sep = new Pen(Theme.G(40), Math.Max(1f, scale)))
                 g.DrawLine(sep, S(card.X + 16), S(card.Y + 62), S(card.X + card.Width - 16), S(card.Y + 62));
             if (names.Count == 0)
             {
@@ -906,13 +1091,13 @@ namespace PerfHud
             for (int i = 0; i < shown; i++)
             {
                 RectangleF rowR = R(card.X + 10, card.Y + 74 + i * 30, card.Width - 20, 28);
-                UiDraw.FillRound(g, rowR, S(5), i % 2 == 0 ? Color.FromArgb(27, 27, 27) : Color.FromArgb(21, 21, 21));
+                UiDraw.FillRound(g, rowR, S(5), i % 2 == 0 ? Theme.G(27) : Theme.G(21));
                 using (Font nf = UiDraw.Font(scale, 10.4f, false))
                     TextInRect(g, Truncate(g, names[i], nf, card.Width - 132), nf, Theme.Sub,
                         new RectangleF(card.X + 20, card.Y + 74 + i * 30, card.Width - 130, 28), StringAlignment.Near, StringAlignment.Center, true);
                 RectangleF br = R(DisRowButton(card, i).X, DisRowButton(card, i).Y, 78, 24);
-                UiDraw.FillRound(g, br, S(6), Color.FromArgb(42, 42, 42));
-                UiDraw.DrawRound(g, br, S(6), Color.FromArgb(78, 78, 78), Math.Max(1f, scale));
+                UiDraw.FillRound(g, br, S(6), Theme.G(42));
+                UiDraw.DrawRound(g, br, S(6), Theme.G(78), Math.Max(1f, scale));
                 using (Font bf = UiDraw.Font(scale, 9.4f, false))
                     TextInRect(g, btnText, bf, Theme.Text, DisRowButton(card, i), StringAlignment.Center, StringAlignment.Center, false);
             }
@@ -973,9 +1158,10 @@ namespace PerfHud
             core.SetChartCaptureFor(g, !before);
             try { core.SaveConfig(); } catch { }
             bool live = liveGame || (r != null && r.Live);
-            if (before) ShowStatus("已关闭采样：" + g + (live ? "（当前对局立即生效，仅保留 OSD 与基础帧率）" : "（下次该游戏生效）"));
-            else ShowStatus("已开启采样：" + g + (live ? "（当前对局立即生效）" : "（下次该游戏生效）"));
+            if (before) ShowStatus("已关闭采样：" + g + (live ? "（当前对局立即停止采样）" : "（下次该游戏生效）"));
+            else ShowStatus("已开启采样：" + g + (live ? ((core.Cfg.LiveReportDraw) ? "（当前对局边采样边绘图）" : "（后台内存采样，结束后统一生成曲线）") : "（下次该游戏生效）"));
             Invalidate();
+            RefreshData(false);
         }
 
         void PaintStatus(Graphics g)
@@ -985,8 +1171,8 @@ namespace PerfHud
             {
                 float w = Math.Min(500, g.MeasureString(statusMsg, f).Width / scale + 26);
                 RectangleF r = new RectangleF(VW - 14 - w, 158, w, 28);
-                UiDraw.FillRound(g, R(r.X, r.Y, r.Width, r.Height), S(8), Color.FromArgb(35, 35, 35));
-                UiDraw.DrawRound(g, R(r.X, r.Y, r.Width, r.Height), S(8), Color.FromArgb(95, 95, 95), Math.Max(1f, scale));
+                UiDraw.FillRound(g, R(r.X, r.Y, r.Width, r.Height), S(8), Theme.G(35));
+                UiDraw.DrawRound(g, R(r.X, r.Y, r.Width, r.Height), S(8), Theme.G(95), Math.Max(1f, scale));
                 TextInRect(g, statusMsg, f, Theme.Green, r, StringAlignment.Center, StringAlignment.Center, true);
             }
         }
@@ -994,7 +1180,7 @@ namespace PerfHud
         void PaintEmpty(Graphics g)
         {
             float cx = VW / 2f, cy = 320;
-            using (Pen ring = new Pen(Color.FromArgb(48, 48, 48), S(1.5f)))
+            using (Pen ring = new Pen(Theme.G(48), S(1.5f)))
                 g.DrawEllipse(ring, S(cx - 40), S(cy - 98), S(80), S(80));
             using (Pen wave = new Pen(Theme.Cyan, S(2.2f)))
             {
@@ -1033,8 +1219,8 @@ namespace PerfHud
                 : "拖动两端选时段";
             Text(g, line3, 8.4f, false, Theme.Dim, 26, 138);
             RectangleF trr = R(tr.X, tr.Y, tr.Width, tr.Height);
-            UiDraw.FillRound(g, trr, S(7), Color.FromArgb(19, 19, 19));
-            UiDraw.DrawRound(g, trr, S(7), Color.FromArgb(51, 51, 51), Math.Max(1f, scale));
+            UiDraw.FillRound(g, trr, S(7), Theme.G(19));
+            UiDraw.DrawRound(g, trr, S(7), Theme.G(51), Math.Max(1f, scale));
             // faint full-session FPS silhouette as context
             if (n >= 2)
             {
@@ -1085,17 +1271,17 @@ namespace PerfHud
             RectangleF hx = R(x - w / 2f, y, w, h);
             Color fill = active ? Theme.Amber : Color.FromArgb(225, 248, 248, 248);
             UiDraw.FillRound(g, hx, S(4), fill);
-            UiDraw.DrawRound(g, hx, S(4), Color.FromArgb(54, 54, 54), Math.Max(1f, scale));
-            using (Pen p = new Pen(Color.FromArgb(21, 21, 21), Math.Max(1f, 1.2f * scale)))
+            UiDraw.DrawRound(g, hx, S(4), Theme.G(54), Math.Max(1f, scale));
+            using (Pen p = new Pen(Theme.G(21), Math.Max(1f, 1.2f * scale)))
                 g.DrawLine(p, S(x), S(y + 5), S(x), S(y + h - 5));
         }
 
         void PaintLowChip(Graphics g, RectangleF lr, string label, string val, Color col, bool on)
         {
             RectangleF rr = R(lr.X, lr.Y, lr.Width, lr.Height);
-            UiDraw.FillRound(g, rr, S(6), on ? Color.FromArgb(30, col.R, col.G, col.B) : Color.FromArgb(20, 20, 20));
-            UiDraw.DrawRound(g, rr, S(6), on ? Color.FromArgb(150, col.R, col.G, col.B) : Color.FromArgb(55, 55, 55), Math.Max(1f, scale));
-            Color lc = on ? col : Color.FromArgb(94, 94, 94);
+            UiDraw.FillRound(g, rr, S(6), on ? Color.FromArgb(30, col.R, col.G, col.B) : Theme.G(20));
+            UiDraw.DrawRound(g, rr, S(6), on ? Color.FromArgb(150, col.R, col.G, col.B) : Theme.G(55), Math.Max(1f, scale));
+            Color lc = on ? col : Theme.G(94);
             using (Pen lp = new Pen(lc, Math.Max(1.4f, 1.8f * scale)))
             {
                 lp.DashStyle = DashStyle.Custom;
@@ -1228,7 +1414,7 @@ namespace PerfHud
         {
             int wpx = (int)Math.Max(2, Math.Round(S(titleRingWidth())));
             float x = S(cx - radius), y = S(cy - radius), d = S(radius * 2);
-            using (Pen track = new Pen(Color.FromArgb(47, 47, 47), wpx))
+            using (Pen track = new Pen(Theme.G(47), wpx))
                 g.DrawEllipse(track, x, y, d, d);
             if (pct <= 0.001) return;
             using (Pen glow = new Pen(Color.FromArgb(50, color), wpx + (int)S(4)))
@@ -1244,8 +1430,8 @@ namespace PerfHud
         void PaintSelector(Graphics g, RectangleF lr, string text, Color accent)
         {
             RectangleF r = R(lr.X, lr.Y, lr.Width, lr.Height);
-            UiDraw.FillRound(g, r, S(6), Color.FromArgb(18, 18, 18));
-            UiDraw.DrawRound(g, r, S(6), Color.FromArgb(60, 60, 60), Math.Max(1f, scale));
+            UiDraw.FillRound(g, r, S(6), Theme.G(18));
+            UiDraw.DrawRound(g, r, S(6), Theme.G(60), Math.Max(1f, scale));
             using (SolidBrush sb = new SolidBrush(accent))
                 g.FillRectangle(sb, S(lr.X + 8), S(lr.Y + 7), S(3), S(lr.Height - 14));
             using (Font f = UiDraw.Font(scale, 11f, false))
@@ -1342,7 +1528,7 @@ namespace PerfHud
             MetricDef m = ReportMetrics.All[metricIdx];
             RectangleF pr = R(plotL.X, plotL.Y, plotL.Width, plotL.Height);
             // grid
-            using (Pen grid = new Pen(Color.FromArgb(62, 62, 62), Math.Max(1f, scale)))
+            using (Pen grid = new Pen(Theme.G(62), Math.Max(1f, scale)))
             {
                 grid.DashStyle = DashStyle.Solid;
                 for (int i = 0; i <= 4; i++)
@@ -1350,7 +1536,7 @@ namespace PerfHud
                     float yy = pr.Top + pr.Height * i / 4f;
                     g.DrawLine(grid, pr.Left, yy, pr.Right, yy);
                 }
-                using (Pen vg = new Pen(Color.FromArgb(34, 34, 34), Math.Max(1f, scale)))
+                using (Pen vg = new Pen(Theme.G(34), Math.Max(1f, scale)))
                     for (int i = 0; i <= 10; i++)
                     {
                         float xx = pr.Left + pr.Width * i / 10f;
@@ -1373,7 +1559,8 @@ namespace PerfHud
             if (t1 <= t0) t1 = t0 + 1;
             // downsampled points (bucket average) over the active segment only
             bool lowMetric = IsLowMetric(m.Id);
-            int maxPts = lowMetric ? 400 : 800;
+            // v2.74: FPS / 1% Low / 0.1% Low 共用同一采样与同一降采样上限，避免 FPS 曲线被额外桶平均而显得更平滑
+            int maxPts = 800;
             int segCount = segB0 - segA0 + 1;
             List<PointF> pts = new List<PointF>();
             List<double> tpts = new List<double>();
@@ -1444,7 +1631,7 @@ namespace PerfHud
                     if (dropThr > 0)
                     {
                         using (SolidBrush rb = new SolidBrush(Color.FromArgb(220, ChartRed)))
-                        using (Pen rp = new Pen(Color.FromArgb(20, 20, 20), Math.Max(1f, scale)))
+                        using (Pen rp = new Pen(Theme.G(20), Math.Max(1f, scale)))
                         {
                             for (int i = segA0; i <= segB0; i += stepDrop)
                             {
@@ -1497,7 +1684,7 @@ namespace PerfHud
                 {
                     float hy = pr.Bottom - (float)((Math.Max(ymin, Math.Min(ymax, hv)) - ymin) / (ymax - ymin)) * pr.Height;
                     using (SolidBrush b = new SolidBrush(lineColor)) g.FillEllipse(b, hx - S(4), hy - S(4), S(8), S(8));
-                    using (Pen p = new Pen(Color.FromArgb(19, 19, 19), S(2f))) g.DrawEllipse(p, hx - S(4), hy - S(4), S(8), S(8));
+                    using (Pen p = new Pen(Theme.G(19), S(2f))) g.DrawEllipse(p, hx - S(4), hy - S(4), S(8), S(8));
                 }
             }
         }
@@ -1511,35 +1698,42 @@ namespace PerfHud
             float py = pr.Bottom - (float)((Math.Max(ymin, Math.Min(ymax, v)) - ymin) / (ymax - ymin)) * pr.Height;
             float rr = S(radius);
             using (SolidBrush br = new SolidBrush(col)) g.FillEllipse(br, px - rr, py - rr, rr * 2, rr * 2);
-            using (Pen p = new Pen(Color.FromArgb(15, 15, 15), Math.Max(1.2f, scale * 1.4f))) g.DrawEllipse(p, px - rr, py - rr, rr * 2, rr * 2);
+            using (Pen p = new Pen(Theme.G(15), Math.Max(1.2f, scale * 1.4f))) g.DrawEllipse(p, px - rr, py - rr, rr * 2, rr * 2);
         }
 
         void PaintRollingLowCurve(Graphics g, RectangleF pr, List<ReportSample> smp, int a, int b, double t0, double t1, double ymin, double ymax, double pct, Color color)
         {
             if (smp == null || b <= a || t1 <= t0) return;
             int segCount = b - a + 1;
-            int maxPts = 600;
-            int step = Math.Max(1, (int)Math.Ceiling(segCount / (double)maxPts));
-            int winLimit = pct <= 0.0100001 ? 60 : 120;
-            int win = Math.Min(winLimit, segCount);
+            int maxPts = 800; // v2.74: same point budget + bucket average as the FPS curve
+            bool isLow1 = pct <= 0.0100001;
             List<PointF> pts = new List<PointF>();
-            List<double> vals = new List<double>(win);
-            for (int i = a; i <= b; i += step)
+            if (segCount <= maxPts)
             {
-                int ws = Math.Max(a, i - win + 1);
-                vals.Clear();
-                for (int k = ws; k <= i; k++) { double f = smp[k].Fps; if (PerformanceReportStore.Valid(f) && f > 0) vals.Add(f); }
-                if (vals.Count < 2) continue;
-                vals.Sort();
-                int take = (int)Math.Ceiling(vals.Count * pct);
-                if (take < 1) take = 1;
-                if (take > vals.Count) take = vals.Count;
-                double sum = 0;
-                for (int k = 0; k < take; k++) sum += vals[k];
-                double low = sum / take;
-                float px = pr.Left + (float)((smp[i].T - t0) / (t1 - t0)) * pr.Width;
-                float py = pr.Bottom - (float)((Math.Max(ymin, Math.Min(ymax, low)) - ymin) / (ymax - ymin)) * pr.Height;
-                pts.Add(new PointF(px, py));
+                for (int i = a; i <= b; i++)
+                {
+                    double low = SmoothLowAt(smp, a, b, i, isLow1);
+                    if (!PerformanceReportStore.Valid(low) || low <= 0) continue;
+                    pts.Add(new PointF(pr.Left + (float)((smp[i].T - t0) / (t1 - t0)) * pr.Width, pr.Bottom - (float)((Math.Max(ymin, Math.Min(ymax, low)) - ymin) / (ymax - ymin)) * pr.Height));
+                }
+            }
+            else
+            {
+                int step = (int)Math.Ceiling(segCount / (double)maxPts);
+                for (int i = a; i <= b; i += step)
+                {
+                    int end = Math.Min(b + 1, i + step);
+                    double sum = 0, ts = 0; int n = 0;
+                    for (int k = i; k < end; k++)
+                    {
+                        double low = SmoothLowAt(smp, a, b, k, isLow1);
+                        if (!PerformanceReportStore.Valid(low) || low <= 0) continue;
+                        sum += low; ts += smp[k].T; n++;
+                    }
+                    if (n == 0) continue;
+                    double vv = sum / n, tt = ts / n;
+                    pts.Add(new PointF(pr.Left + (float)((tt - t0) / (t1 - t0)) * pr.Width, pr.Bottom - (float)((Math.Max(ymin, Math.Min(ymax, vv)) - ymin) / (ymax - ymin)) * pr.Height));
+                }
             }
             if (pts.Count < 2) return;
             GraphicsState st = g.Save();
@@ -1596,7 +1790,7 @@ namespace PerfHud
                 float by = Math.Max(102, Math.Min(VH - boxH - 10, hoverMY - 20));
                 RectangleF br = R(bx, by, boxW, boxH);
                 UiDraw.FillRound(g, br, S(8), Color.FromArgb(238, 21, 21, 21));
-                UiDraw.DrawRound(g, br, S(8), Color.FromArgb(79, 79, 79), Math.Max(1f, scale));
+                UiDraw.DrawRound(g, br, S(8), Theme.G(79), Math.Max(1f, scale));
                 TextInRect(g, title, tf, Theme.Text, new RectangleF(bx + 12, by + 5, boxW - 24, 19), StringAlignment.Near, StringAlignment.Center, true);
                 TextInRect(g, sub, sf, Theme.Muted, new RectangleF(bx + 12, by + 24, boxW - 24, 16), StringAlignment.Near, StringAlignment.Center, true);
             }
@@ -1611,7 +1805,7 @@ namespace PerfHud
             float by = Math.Max(102, Math.Min(VH - boxH - 12, hoverMY - 40));
             RectangleF br = R(bx, by, boxW, boxH);
             UiDraw.FillRound(g, br, S(9), Color.FromArgb(244, 19, 19, 19));
-            UiDraw.DrawRound(g, br, S(9), Color.FromArgb(87, 87, 87), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, br, S(9), Theme.G(87), Math.Max(1f, scale));
             using (Font hf = UiDraw.Font(scale, 10.4f, true))
                 TextInRect(g, "时间 " + ClockOf(r, s.T) + "  ·  " + FormatElapsed(s.T), hf, Theme.Text, new RectangleF(bx + 12, by + 7, boxW - 24, 20), StringAlignment.Near, StringAlignment.Center, false);
 
@@ -1715,7 +1909,7 @@ namespace PerfHud
             Card(g, bot);
             Text(g, "内存与对局概况", 13.5f, true, Theme.Text, 28, 420);
             if (partial) Text(g, "分段统计", 9.2f, true, Theme.Cyan, 164, 426);
-            using (Pen div = new Pen(Color.FromArgb(42, 42, 42), Math.Max(1f, scale)))
+            using (Pen div = new Pen(Theme.G(42), Math.Max(1f, scale)))
                 g.DrawLine(div, S(432), S(440), S(432), S(602));
 
             // left memory tiles 2x2 (60px tall each? 70)
@@ -1790,7 +1984,7 @@ namespace PerfHud
                 sub = PerformanceReportStore.Valid(metMin[pi]) ? ("最低 " + FmtAuto(metMin[pi], 0) + " / 最高 " + FmtAuto(metMax[pi], 0) + " %") : "无数据";
             }
             using (Font vf = UiDraw.Mono(scale, 12.2f, true))
-            using (SolidBrush vb = new SolidBrush(Color.FromArgb(160, 160, 160)))
+            using (SolidBrush vb = new SolidBrush(Theme.G(160)))
                 g.DrawString(main, vf, vb, S(x + 8), S(y + 18));
             float subY = y + Math.Max(37f, h - 16f);
             Text(g, sub, 8.1f, false, Theme.Dim, x + 8, subY);
@@ -1851,6 +2045,7 @@ namespace PerfHud
         RectangleF CalPrevRect() { return new RectangleF(28, 117, 28, 26); }
         RectangleF CalNextRect() { return new RectangleF(172, 117, 28, 26); }
         RectangleF CalTodayRect() { return new RectangleF(208, 117, 58, 26); }
+        RectangleF CalDeleteAllRect() { return new RectangleF(760, 117, 86, 26); }
         RectangleF CalCellRect(int i) { return new RectangleF(24 + (i % 7) * 68, 174 + (i / 7) * 66, 64, 60); }
         RectangleF CalReportRowRect(int i) { return new RectangleF(558, 374 + i * 40, 286, 34); }
 
@@ -1946,8 +2141,8 @@ namespace PerfHud
         void PaintCalMonthButton(Graphics g, RectangleF lr, string s)
         {
             RectangleF rr = R(lr.X, lr.Y, lr.Width, lr.Height);
-            UiDraw.FillRound(g, rr, S(7), Color.FromArgb(27, 27, 27));
-            UiDraw.DrawRound(g, rr, S(7), Color.FromArgb(52, 52, 52), Math.Max(1f, scale));
+            UiDraw.FillRound(g, rr, S(7), Theme.G(27));
+            UiDraw.DrawRound(g, rr, S(7), Theme.G(52), Math.Max(1f, scale));
             using (Font f = UiDraw.Font(scale, 10.2f, false))
                 TextInRect(g, s, f, Theme.Sub, lr, StringAlignment.Center, StringAlignment.Center, false);
         }
@@ -1967,6 +2162,16 @@ namespace PerfHud
             PaintCalMonthButton(g, CalPrevRect(), "◀");
             PaintCalMonthButton(g, CalNextRect(), "▶");
             PaintCalMonthButton(g, CalTodayRect(), "今天");
+            // v2.78: 日历页全部删除按钮
+            {
+                RectangleF dr = R(CalDeleteAllRect().X, CalDeleteAllRect().Y, CalDeleteAllRect().Width, CalDeleteAllRect().Height);
+                bool hasAny = sessions != null && sessions.Count > 0;
+                Color dc = hasAny ? Color.FromArgb(235, 120, 120) : Theme.Dim;
+                UiDraw.FillRound(g, dr, S(7), hasAny ? Color.FromArgb(58, 28, 28) : Theme.G(24));
+                UiDraw.DrawRound(g, dr, S(7), hasAny ? Color.FromArgb(150, 92, 92) : Theme.G(42), Math.Max(1f, scale));
+                using (Font f = UiDraw.Font(scale, 9.8f, false))
+                    TextInRect(g, "全部删除", f, dc, CalDeleteAllRect(), StringAlignment.Center, StringAlignment.Center, false);
+            }
             Text(g, calMonth.ToString("yyyy年M月"), 14.5f, true, Theme.Text, 64, 119);
 
             // 月汇总（右侧）
@@ -2004,8 +2209,8 @@ namespace PerfHud
                     RectangleF rr = R(lr.X, lr.Y, lr.Width, lr.Height);
                     if (dn < 1 || dn > days)
                     {
-                        UiDraw.FillRound(g, rr, S(8), Color.FromArgb(17, 17, 17));
-                        UiDraw.DrawRound(g, rr, S(8), Color.FromArgb(28, 28, 28), Math.Max(1f, scale));
+                        UiDraw.FillRound(g, rr, S(8), Theme.G(17));
+                        UiDraw.DrawRound(g, rr, S(8), Theme.G(28), Math.Max(1f, scale));
                         continue;
                     }
                     DateTime date = new DateTime(calMonth.Year, calMonth.Month, dn);
@@ -2015,9 +2220,9 @@ namespace PerfHud
                     bool has = count > 0;
                     bool selected = date == calDay;
                     bool today = date == DateTime.Today;
-                    Color cellBg = selected ? Color.FromArgb(46, 46, 46) : (has ? Color.FromArgb(30, 30, 30) : Color.FromArgb(21, 21, 21));
+                    Color cellBg = selected ? Theme.G(46) : (has ? Theme.G(30) : Theme.G(21));
                     UiDraw.FillRound(g, rr, S(8), cellBg);
-                    Color border = selected ? ChartBlue : (has ? Color.FromArgb(76, 76, 76) : Color.FromArgb(36, 36, 36));
+                    Color border = selected ? ChartBlue : (has ? Theme.G(76) : Theme.G(36));
                     using (Pen bp = new Pen(border, Math.Max(1f, scale * (selected ? 1.7f : 1f))))
                         UiDraw.DrawRound(g, rr, S(8), border, Math.Max(1f, scale * (selected ? 1.7f : 1f)));
                     // 日期数字
@@ -2031,7 +2236,7 @@ namespace PerfHud
                     if (has)
                     {
                         using (Font bf = UiDraw.Font(scale, 8.0f, false))
-                        using (SolidBrush bb = new SolidBrush(selected ? Color.FromArgb(225, 225, 225) : Theme.Muted))
+                        using (SolidBrush bb = new SolidBrush(selected ? Theme.G(225) : Theme.Muted))
                         using (StringFormat sf = new StringFormat())
                         {
                             sf.Alignment = StringAlignment.Far;
@@ -2124,6 +2329,17 @@ namespace PerfHud
 
         bool HandleCalendarClick(float mx, float my)
         {
+            if (In(CalDeleteAllRect(), mx, my))
+            {
+                if (sessions == null || sessions.Count == 0) { ShowStatus("当前没有可删除的报告"); return true; }
+                if (!AppDialog.Confirm(FindForm(), scale, "全部删除", "将删除全部性能报告（含收藏夹副本），\n不可恢复。\n\n确定要全部删除吗？", "全部删除", true)) return true;
+                int n = core.DeleteAllReports();
+                selectedIndex = -1; segActive = false; dragHandle = 0; hoverIndex = -1; hoverChart = -1;
+                RefreshData(true);
+                ShowStatus("已全部删除：" + n + " 份报告");
+                Invalidate();
+                return true;
+            }
             if (In(CalPrevRect(), mx, my)) { SelectCalMonth(calMonth.AddMonths(-1)); return true; }
             if (In(CalNextRect(), mx, my)) { SelectCalMonth(calMonth.AddMonths(1)); return true; }
             if (In(CalTodayRect(), mx, my))
@@ -2253,13 +2469,13 @@ namespace PerfHud
         bool IsClickable(float mx, float my)
         {
             for (int i = 0; i < TabNames.Length; i++) if (In(TabRect(i), mx, my)) return true;
-            if (In(NavRect(), mx, my) || In(ExportRect(), mx, my) || In(DirRect(), mx, my) || In(RefreshRect(), mx, my) || In(CancelMonitorRect(), mx, my)) return true;
+            if (In(NavRect(), mx, my) || In(ExportRect(), mx, my) || In(DirRect(), mx, my) || In(RefreshRect(), mx, my) || In(CancelMonitorRect(), mx, my) || In(DeleteLogRect(), mx, my)) return true;
             SessionReport r = CurrentReport;
             string tg = SampleTargetGame();
             if (!string.IsNullOrEmpty(tg) && In(SampleToggleRect(), mx, my)) return true;
             if (tab == 4)
             {
-                if (In(CalPrevRect(), mx, my) || In(CalNextRect(), mx, my) || In(CalTodayRect(), mx, my)) return true;
+                if (In(CalPrevRect(), mx, my) || In(CalNextRect(), mx, my) || In(CalTodayRect(), mx, my) || In(CalDeleteAllRect(), mx, my)) return true;
                 if (CalCellDateAt(mx, my).HasValue) return true;
                 int crow = Math.Min(SessionsOnDay(calDay).Count, CalMaxRows);
                 for (int i = 0; i < crow; i++) if (In(CalReportRowRect(i), mx, my)) return true;
@@ -2301,12 +2517,134 @@ namespace PerfHud
             Invalidate();
         }
 
+        // v3.09: 直接删除当前显示的历史报告，成功后立即从当前列表移除并刷新界面
+        void DeleteCurrentReportConfirm()
+        {
+            if (ShouldShowLiveOverview())
+            {
+                AppDialog.Info(FindForm(), scale, "删除报告", "当前显示的是正在运行的游戏，尚未生成报告。\n对局结束后才会保存为可删除的历史报告。");
+                return;
+            }
+            SessionReport r = CurrentReport;
+            if (r == null || r.Live)
+            {
+                AppDialog.Info(FindForm(), scale, "删除报告", "当前没有可删除的历史报告。");
+                return;
+            }
+            string desc = (r.GameName ?? "未知游戏") + "  " + r.StartTime.ToString("yyyy-MM-dd HH:mm");
+            if (!AppDialog.Confirm(FindForm(), scale, "删除报告",
+                "确定删除这份报告吗？\n" + desc + "\n\n将同时删除 json / txt / csv / html 及收藏夹副本，不可恢复。", "删除", true)) return;
+            bool ok = core.DeleteReport(r);
+            if (!ok)
+            {
+                AppDialog.Info(FindForm(), scale, "删除报告", "删除失败：报告文件可能被占用或已不存在。");
+                return;
+            }
+            for (int i = sessions.Count - 1; i >= 0; i--)
+            {
+                SessionReport s = sessions[i];
+                if (s == null) continue;
+                bool same = ReferenceEquals(s, r)
+                    || (!string.IsNullOrEmpty(r.FilePath) && s.FilePath == r.FilePath && s.StartTime == r.StartTime);
+                if (same) sessions.RemoveAt(i);
+            }
+            if (sessions.Count == 0)
+            {
+                selectedIndex = -1;
+                tab = 0;
+            }
+            else
+            {
+                if (selectedIndex >= sessions.Count) selectedIndex = sessions.Count - 1;
+                if (selectedIndex < 0) selectedIndex = 0;
+            }
+            segActive = false; dragHandle = 0; hoverIndex = -1; hoverChart = -1;
+            core.InvalidateReportCache();
+            RecomputeStats();
+            Invalidate();
+            ShowStatus("报告已删除");
+            AppDialog.Info(FindForm(), scale, "删除报告", "报告已删除。");
+        }
+        void DeleteRuntimeLogConfirm()
+        {
+            string logPath = Path.Combine(core.ExeDir, "perfhud.log");
+            if (!RuntimeLogActive())
+            {
+                // v3.08: 已关闭/无日志文件时也给出明确弹窗反馈，不再只闪一下状态文字
+                AppDialog.Info(FindForm(), scale, "删除日志",
+                    "当前没有运行日志文件。\n\n" + logPath + "\n\n运行日志已关闭，重启后也保持关闭。");
+                return;
+            }
+            bool existed = File.Exists(logPath);
+            if (!AppDialog.Confirm(FindForm(), scale, "删除日志",
+                "确定删除 PerfHUD 运行日志吗？\n" + logPath + "\n\n删除后会关闭运行日志，重启也不会再生成（可在 config.json 把 Log 改回 true 恢复）。", "删除", true)) return;
+            string err;
+            if (core.DeleteRuntimeLog(out err))
+            {
+                // v3.08: 明确弹窗告知结果，避免感觉“点了没反应”
+                AppDialog.Info(FindForm(), scale, "删除日志",
+                    existed ? ("运行日志已删除：\n" + logPath + "\n\n日志功能已关闭，重启后也不会再生成。")
+                            : ("当前没有日志文件，日志功能已关闭。\n\n重启后也不会再生成。"));
+                Invalidate();
+            }
+            else AppDialog.Info(FindForm(), scale, "删除日志", "删除日志失败：\n" + err);
+        }
+        // v3.06: 标签栏直接切换「对局中实时绘图」，即时保存并刷新视图
+        void ToggleLiveDraw()
+        {
+            if (core == null || core.Cfg == null) return;
+            bool v = !core.Cfg.LiveReportDraw;
+            core.Cfg.LiveReportDraw = v;
+            try { core.SaveConfig(); } catch { }
+            core.InvalidateReportCache();
+            if (v)
+            {
+                showLiveOverview = false;
+                if (selectedIndex < 0) selectedIndex = 0;
+            }
+            else
+            {
+                showLiveOverview = true;
+                selectedIndex = -1;
+            }
+            RefreshData(true);
+            Invalidate();
+            ShowStatus(v ? "已开启实时绘图：对局中边采样边构建/绘制报告，会增加性能开销" : "已关闭实时绘图：对局结束后统一生成并绘制报告");
+        }
+        bool RuntimeLogActive()
+        {
+            if (core == null) return false;
+            if (core.Cfg != null && core.Cfg.Log) return true;
+            try { return File.Exists(Path.Combine(core.ExeDir, "perfhud.log")); } catch { return false; }
+        }
+
+        bool ShouldShowLiveOverview()
+        {
+            return core != null && !string.IsNullOrEmpty(core.CurrentGameName)
+                && core.Cfg != null && !core.Cfg.LiveReportDraw && showLiveOverview;
+        }
+
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
             if (e.Button != MouseButtons.Left) return;
             float mx = e.X / scale, my = e.Y / scale;
             SessionReport r = CurrentReport;
+            if (In(DeleteLogRect(), mx, my)) { DeleteCurrentReportConfirm(); return; }
+            if (In(LiveDrawToggleRect(), mx, my)) { ToggleLiveDraw(); return; }
+            if (ShouldShowLiveOverview())
+            {
+                string liveTg = SampleTargetGame();
+                if (!string.IsNullOrEmpty(liveTg) && In(SampleToggleRect(), mx, my)) { ToggleSamplingForReport(); return; }
+                if (In(NavRect(), mx, my)) { OpenReportMenu(); return; }
+                if (In(ExportRect(), mx, my)) { ShowStatus("对局结束后统一生成报告，再导出 HTML"); return; }
+                if (In(DirRect(), mx, my)) { core.OpenFolder(core.Resolve(core.Cfg.ReportDir)); ShowStatus("已打开报告目录"); return; }
+                if (In(RefreshRect(), mx, my)) { RefreshData(false); Invalidate(); ShowStatus("当前对局状态已刷新"); return; }
+                if (In(CancelMonitorRect(), mx, my)) { CancelMonitoringCurrent(); return; }
+                for (int ti = 0; ti < TabNames.Length; ti++)
+                    if (In(TabRect(ti), mx, my)) { ShowStatus("对局进行中不绘图，结束后统一生成报告和曲线"); return; }
+                return;
+            }
             for (int i = 0; i < TabNames.Length; i++)
                 if (In(TabRect(i), mx, my)) { if (tab != i) { tab = i; hoverIndex = -1; hoverChart = -1; Invalidate(); } return; }
             {
@@ -2355,11 +2693,34 @@ namespace PerfHud
             RefreshData(false); // v2.33: use cache; background refresh if library changed
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Renderer = new ToolStripProfessionalRenderer(new ReportColorTable());
-            menu.BackColor = Color.FromArgb(20, 20, 20);
+            menu.BackColor = Theme.G(20);
             menu.ForeColor = Theme.Text;
             menu.ShowImageMargin = false;
             menu.Font = UiDraw.Font(scale, 11f, false);
             menu.MaximumSize = new Size((int)(560 * scale), (int)(640 * scale));
+            // v3.05: 对局进行中把“当前运行游戏”放在菜单最上方，可直接切回当前对局状态
+            if (core != null && !string.IsNullOrEmpty(core.CurrentGameName))
+            {
+                string liveName = core.CurrentGameName;
+                bool liveOn = core.ChartCaptureFor(liveName);
+                ToolStripMenuItem miLive = new ToolStripMenuItem("● 当前运行：" + liveName + "  ·  " + (liveOn ? "采样中" : "采样已关闭"));
+                miLive.Checked = ShouldShowLiveOverview();
+                miLive.ForeColor = liveOn ? Theme.Green : Theme.Muted;
+                miLive.BackColor = Theme.G(20);
+                miLive.Click += delegate { showLiveOverview = true; Invalidate(); };
+                menu.Items.Add(miLive);
+                menu.Items.Add(new ToolStripSeparator());
+            }
+            // v2.83: 批量删除入口放到列表最上方，39 条报告时不用滚到底部找
+            ToolStripMenuItem miBatchDelTop = new ToolStripMenuItem("🗑 批量删除历史报告…");
+            miBatchDelTop.ForeColor = Color.FromArgb(248, 113, 113);
+            miBatchDelTop.Click += delegate { OpenBatchDeleteDialog(); };
+            menu.Items.Add(miBatchDelTop);
+            ToolStripMenuItem miLogDel = new ToolStripMenuItem("🧹 删除运行日志…");
+            miLogDel.ForeColor = Theme.Muted;
+            miLogDel.Click += delegate { DeleteRuntimeLogConfirm(); };
+            menu.Items.Add(miLogDel);
+            menu.Items.Add(new ToolStripSeparator());
             int shown = 0;
             for (int i = 0; i < sessions.Count; i++)
             {
@@ -2368,12 +2729,14 @@ namespace PerfHud
                 string stat = s.NoChartData ? "仅基础统计" : (Fmt(s.AvgFps, "F0") + " FPS · " + PerformanceReportStore.DurationText(s.DurationSeconds));
                 string line = (s.Live ? "● " : "") + (s.GameName ?? "未知游戏") + "   " + s.StartTime.ToString("MM-dd HH:mm") + "   " + stat;
                 ToolStripMenuItem it = new ToolStripMenuItem(line);
-                it.Checked = i == selectedIndex;
-                it.ForeColor = i == selectedIndex ? Theme.Cyan : Theme.Sub;
-                it.BackColor = Color.FromArgb(20, 20, 20);
+                bool curHistorySel = !ShouldShowLiveOverview() && i == selectedIndex;
+                it.Checked = curHistorySel;
+                it.ForeColor = curHistorySel ? Theme.Cyan : Theme.Sub;
+                it.BackColor = Theme.G(20);
                 it.Click += delegate
                 {
                     if (idx < 0 || idx >= sessions.Count) return;
+                    showLiveOverview = false; // 用户主动选择历史报告时才查看旧记录
                     selectedIndex = idx; segActive = false; dragHandle = 0; hoverIndex = -1; hoverChart = -1;
                     RecomputeStats(); Invalidate();
                 };
@@ -2393,7 +2756,7 @@ namespace PerfHud
             if (!string.IsNullOrEmpty(cancelTarget))
             {
                 ToolStripMenuItem miCancelApp = new ToolStripMenuItem((!string.IsNullOrEmpty(activeMon) ? "取消监控当前应用（正在监控 " : "取消监控此应用（以后不再自动监控 ") + cancelTarget + (activeMon.Length > 0 ? "）" : "）"));
-                miCancelApp.ForeColor = Color.FromArgb(172, 172, 172);
+                miCancelApp.ForeColor = Theme.G(172);
                 miCancelApp.Click += delegate { CancelMonitoringCurrent(); };
                 menu.Items.Add(miCancelApp);
             }
@@ -2436,7 +2799,7 @@ namespace PerfHud
             };
             menu.Items.Add(miFavOpen);
             menu.Items.Add(new ToolStripSeparator());
-            ToolStripMenuItem miSet = new ToolStripMenuItem("报告库设置（栏位 / 保留期 / 图像数据采集）…");
+            ToolStripMenuItem miSet = new ToolStripMenuItem("报告库设置（栏位 / 保留期 / 实时绘图 / 图像数据采集）…");
             miSet.ForeColor = Theme.Cyan;
             miSet.Click += delegate { OpenLibrarySettings(); };
             menu.Items.Add(miSet);
@@ -2451,6 +2814,179 @@ namespace PerfHud
             menu.Items.Add(miClean);
             openMenu = menu;
             menu.Show(this, new Point((int)S(NavRect().X), (int)S(NavRect().Bottom + 4)));
+        }
+
+        void OpenBatchDeleteDialog()
+        {
+            RefreshData(false);
+            List<SessionReport> list = new List<SessionReport>();
+            if (sessions != null)
+                for (int i = 0; i < sessions.Count; i++) if (sessions[i] != null) list.Add(sessions[i]);
+            if (list.Count == 0) { ShowStatus("报告库为空，没有可删除的报告"); return; }
+            float s = scale > 0.1f ? scale : 1f;
+            bool anyDeleted = false; int totalDeleted = 0, totalFailed = 0;
+            using (Form dlg = new Form())
+            {
+                dlg.FormBorderStyle = FormBorderStyle.None;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.ShowInTaskbar = false;
+                dlg.ShowIcon = false;
+                dlg.BackColor = Theme.G(18);
+                dlg.ForeColor = Theme.Text;
+                dlg.KeyPreview = true;
+                int W = (int)Math.Round(660 * s), H = (int)Math.Round(560 * s);
+                dlg.ClientSize = new Size(W, H);
+                dlg.Paint += delegate(object sender, PaintEventArgs e)
+                {
+                    using (Pen border = new Pen(Theme.G(58), Math.Max(1f, s))) e.Graphics.DrawRectangle(border, 0, 0, dlg.Width - 1, dlg.Height - 1);
+                    using (SolidBrush accent = new SolidBrush(Color.FromArgb(220, 92, 92))) e.Graphics.FillRectangle(accent, 0, 0, Math.Max(3, (int)Math.Round(4 * s)), dlg.Height);
+                };
+                Label title = new Label();
+                title.Text = "批量删除历史报告";
+                title.Font = UiDraw.Font(s, 14f, true);
+                title.ForeColor = Theme.Text; title.BackColor = Color.Transparent;
+                title.SetBounds((int)Math.Round(24 * s), (int)Math.Round(18 * s), (int)Math.Round(320 * s), (int)Math.Round(32 * s));
+                Label countLbl = new Label();
+                countLbl.Font = UiDraw.Font(s, 10f, false);
+                countLbl.ForeColor = Theme.Muted; countLbl.BackColor = Color.Transparent;
+                countLbl.TextAlign = ContentAlignment.MiddleRight;
+                countLbl.SetBounds(W - (int)Math.Round(260 * s), (int)Math.Round(20 * s), (int)Math.Round(236 * s), (int)Math.Round(28 * s));
+                Panel body = new Panel();
+                body.BackColor = Theme.G(18);
+                body.SetBounds((int)Math.Round(20 * s), (int)Math.Round(58 * s), W - (int)Math.Round(40 * s), H - (int)Math.Round(158 * s));
+                body.Padding = new Padding((int)Math.Round(2 * s));
+                CheckedListBox clb = new CheckedListBox();
+                clb.Dock = DockStyle.Fill;
+                clb.CheckOnClick = true;
+                clb.BackColor = Theme.G(23);
+                clb.ForeColor = Theme.Text;
+                clb.BorderStyle = BorderStyle.FixedSingle;
+                clb.IntegralHeight = false;
+                clb.Font = UiDraw.Font(s, 10.2f, false);
+                body.Controls.Add(clb);
+                Panel bottom = new Panel();
+                bottom.BackColor = Theme.G(18);
+                bottom.SetBounds((int)Math.Round(20 * s), H - (int)Math.Round(92 * s), W - (int)Math.Round(40 * s), (int)Math.Round(72 * s));
+                Button bAll = MakeFlatButton("全选", s, false, false);
+                bAll.SetBounds(0, (int)Math.Round(4 * s), (int)Math.Round(82 * s), (int)Math.Round(34 * s));
+                Button bNone = MakeFlatButton("取消全选", s, false, false);
+                bNone.SetBounds((int)Math.Round(92 * s), (int)Math.Round(4 * s), (int)Math.Round(98 * s), (int)Math.Round(34 * s));
+                Button bDel = MakeFlatButton("删除选中", s, true, false);
+                bDel.SetBounds(bottom.Width - (int)Math.Round(206 * s), (int)Math.Round(4 * s), (int)Math.Round(100 * s), (int)Math.Round(34 * s));
+                Button bCancel = MakeFlatButton("关闭", s, false, false);
+                bCancel.SetBounds(bottom.Width - (int)Math.Round(96 * s), (int)Math.Round(4 * s), (int)Math.Round(96 * s), (int)Math.Round(34 * s));
+                Label tip = new Label();
+                tip.AutoSize = false;
+                tip.Font = UiDraw.Font(s, 9.8f, false);
+                tip.ForeColor = Theme.Muted; tip.BackColor = Color.Transparent;
+                tip.TextAlign = ContentAlignment.MiddleLeft;
+                tip.SetBounds(0, (int)Math.Round(44 * s), bottom.Width, (int)Math.Round(24 * s));
+                tip.Text = "勾选要删除的报告；删除后直接从列表移除，同时删除收藏夹副本。";
+                Action rebuild = delegate
+                {
+                    clb.BeginUpdate();
+                    clb.Items.Clear();
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        SessionReport sr = list[i];
+                        string stat = sr.NoChartData ? "仅基础统计" : (Fmt(sr.AvgFps, "F0") + " FPS · " + PerformanceReportStore.DurationText(sr.DurationSeconds));
+                        clb.Items.Add((sr.GameName ?? "未知游戏") + "    " + sr.StartTime.ToString("yyyy-MM-dd HH:mm") + "    " + stat, false);
+                    }
+                    clb.EndUpdate();
+                    countLbl.Text = "共 " + list.Count + " 份报告";
+                };
+                rebuild();
+                bAll.Click += delegate
+                {
+                    for (int i = 0; i < clb.Items.Count; i++) clb.SetItemChecked(i, true);
+                    tip.ForeColor = Theme.Muted; tip.Text = "已全选 " + clb.Items.Count + " 份报告";
+                };
+                bNone.Click += delegate
+                {
+                    for (int i = 0; i < clb.Items.Count; i++) clb.SetItemChecked(i, false);
+                    tip.ForeColor = Theme.Muted; tip.Text = "已取消全选";
+                };
+                bCancel.Click += delegate { dlg.Close(); };
+                bDel.Click += delegate
+                {
+                    List<SessionReport> sel = new List<SessionReport>();
+                    for (int i = 0; i < clb.Items.Count; i++) if (clb.GetItemChecked(i) && i < list.Count) sel.Add(list[i]);
+                    if (sel.Count == 0)
+                    {
+                        tip.ForeColor = Color.FromArgb(248, 113, 113);
+                        tip.Text = "请先勾选要删除的报告";
+                        return;
+                    }
+                    bool yes = AppDialog.Confirm(dlg, s, "确认批量删除",
+                        "将删除选中的 " + sel.Count + " 份报告，\n并同时删除收藏夹副本，不可恢复。", "删除", true);
+                    if (!yes) return;
+                    int ok = 0, fail = 0;
+                    for (int i = 0; i < sel.Count; i++)
+                    {
+                        if (core.DeleteReport(sel[i])) { ok++; list.Remove(sel[i]); }
+                        else fail++;
+                    }
+                    if (ok > 0)
+                    {
+                        anyDeleted = true; totalDeleted += ok; totalFailed += fail;
+                        core.InvalidateReportCache();
+                        rebuild();
+                        tip.ForeColor = fail == 0 ? Color.FromArgb(110, 220, 160) : Color.FromArgb(248, 180, 100);
+                        tip.Text = fail == 0 ? ("已删除 " + ok + " 份，列表已更新") : ("已删除 " + ok + " 份，失败 " + fail + " 份（文件可能被占用）");
+                    }
+                    else
+                    {
+                        totalFailed += fail;
+                        tip.ForeColor = Color.FromArgb(248, 113, 113);
+                        tip.Text = "删除失败：文件可能被其他程序占用";
+                    }
+                };
+                dlg.KeyDown += delegate(object sender, KeyEventArgs e)
+                {
+                    if (e.KeyCode == Keys.Escape) { dlg.Close(); e.Handled = true; e.SuppressKeyPress = true; }
+                };
+                bottom.Controls.Add(bAll); bottom.Controls.Add(bNone); bottom.Controls.Add(bDel); bottom.Controls.Add(bCancel); bottom.Controls.Add(tip);
+                dlg.Controls.Add(title); dlg.Controls.Add(countLbl); dlg.Controls.Add(body); dlg.Controls.Add(bottom);
+                dlg.Shown += delegate { clb.Focus(); };
+                dlg.ShowDialog(FindForm());
+            }
+            if (anyDeleted)
+            {
+                selectedIndex = -1; segActive = false; dragHandle = 0; hoverIndex = -1; hoverChart = -1;
+                core.InvalidateReportCache();
+                RefreshData(true);
+                ShowStatus(totalFailed == 0 ? ("已删除报告：" + totalDeleted + " 份") : ("已删除 " + totalDeleted + " 份，失败 " + totalFailed + " 份"));
+            }
+        }
+
+        Button MakeFlatButton(string text, float s, bool danger, bool primary)
+        {
+            Button b = new Button();
+            b.Text = text;
+            b.Font = UiDraw.Font(s, 10.2f, false);
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 1;
+            b.UseVisualStyleBackColor = false;
+            b.TabStop = false;
+            if (danger)
+            {
+                b.BackColor = Color.FromArgb(82, 30, 30);
+                b.ForeColor = Color.FromArgb(255, 196, 196);
+                b.FlatAppearance.BorderColor = Color.FromArgb(150, 70, 70);
+            }
+            else if (primary)
+            {
+                b.BackColor = Color.FromArgb(24, 54, 72);
+                b.ForeColor = Theme.Cyan;
+                b.FlatAppearance.BorderColor = Color.FromArgb(55, 110, 140);
+            }
+            else
+            {
+                b.BackColor = Theme.G(34);
+                b.ForeColor = Theme.Text;
+                b.FlatAppearance.BorderColor = Theme.G(75);
+            }
+            return b;
         }
 
         void OpenLibrarySettings()
@@ -2500,9 +3036,11 @@ namespace PerfHud
             if (r == null || r.Samples == null || r.Samples.Count == 0) { ShowStatus("没有可裁切的报告数据"); return; }
             if (!SegmentPartial()) { ShowStatus("先在时间条上拖动两端选择片段，再点「裁切另存」"); return; }
             int a, b; GetSegRange(r, out a, out b);
-            SessionReport preview = PerformanceReportStore.TrimReport(r, a, b);
-            if (preview == null) { ShowStatus("裁切失败：没有有效采样"); return; }
-            string defaultName = ReportWriter.Sanitize(preview.GameName) + "_trim_" + preview.StartTime.ToString("yyyyMMdd-HHmmss");
+            // v2.72: don't build a full trimmed report copy just to fill the dialog; the actual trim happens once on save
+            double previewT0 = r.Samples[a].T, previewT1 = r.Samples[b].T;
+            double previewSpan = Math.Max(0, previewT1 - previewT0);
+            DateTime previewStart = r.StartTime.AddSeconds(previewT0);
+            string defaultName = ReportWriter.Sanitize(r.GameName) + "_trim_" + previewStart.ToString("yyyyMMdd-HHmmss");
             string baseName = defaultName;
             bool alsoFav = false;
             using (Form dlg = new Form())
@@ -2512,22 +3050,22 @@ namespace PerfHud
                 using (Font fNorm = UiDraw.Font(s, 15f, false))
                 using (Font fBold = UiDraw.Font(s, 15f, true))
                 {
-                    dlg.Text = "裁切另存为新报告";
+                    dlg.Text = "裁切并删除原报告";
                 dlg.StartPosition = FormStartPosition.CenterParent;
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.MaximizeBox = false; dlg.MinimizeBox = false;
                 dlg.ShowInTaskbar = false;
                 dlg.AutoScaleMode = AutoScaleMode.None;
-                dlg.BackColor = Color.FromArgb(18, 18, 18);
+                dlg.BackColor = Theme.G(18);
                 dlg.ForeColor = Theme.Text;
                 dlg.Font = fNorm;
                 dlg.ClientSize = new Size(W, H);
                 Label l1 = new Label();
-                l1.Text = "保留片段：" + ClockOf(r, r.Samples[a].T) + " – " + ClockOf(r, r.Samples[b].T) + "（" + PerformanceReportStore.DurationText(preview.DurationSeconds) + "）";
+                l1.Text = "保留片段：" + ClockOf(r, r.Samples[a].T) + " – " + ClockOf(r, r.Samples[b].T) + "（" + PerformanceReportStore.DurationText(previewSpan) + "）";
                 l1.AutoSize = false; l1.Location = new Point(M, (int)(14 * s)); l1.Size = new Size(IW, (int)(26 * s)); l1.ForeColor = Theme.Cyan; l1.Font = fNorm;
                 dlg.Controls.Add(l1);
                 Label l2 = new Label();
-                l2.Text = "将另存为新报告（不覆盖原报告）：.json + .html + .txt";
+                l2.Text = "保存为裁切后的报告，并直接删除原报告（旧数据不保留）";
                 l2.AutoSize = false; l2.Location = new Point(M, (int)(44 * s)); l2.Size = new Size(IW, (int)(24 * s)); l2.ForeColor = Theme.Muted; l2.Font = fNorm;
                 dlg.Controls.Add(l2);
                 Label l3 = new Label();
@@ -2538,7 +3076,7 @@ namespace PerfHud
                 tb.Text = defaultName;
                 tb.Location = new Point(M, (int)(108 * s)); tb.Size = new Size(IW, (int)(32 * s));
                 tb.Font = fNorm;
-                tb.BackColor = Color.FromArgb(27, 27, 27); tb.ForeColor = Theme.Text; tb.BorderStyle = BorderStyle.FixedSingle;
+                tb.BackColor = Theme.G(27); tb.ForeColor = Theme.Text; tb.BorderStyle = BorderStyle.FixedSingle;
                 dlg.Controls.Add(tb);
                 CheckBox chk = new CheckBox();
                 chk.Text = "同时加入收藏夹（★ 重要文件，不会被自动清理）";
@@ -2552,21 +3090,21 @@ namespace PerfHud
                 int bwOk = (int)(112 * s), bwCancel = (int)(96 * s), bh = (int)(36 * s), gap = (int)(12 * s);
                 int by = H - M - bh;
                 Button ok = new Button();
-                ok.Text = "保存新报告"; ok.DialogResult = DialogResult.None;
+                ok.Text = "裁切并删除原报告"; ok.DialogResult = DialogResult.None;
                 ok.Location = new Point(W - M - bwCancel - gap - bwOk, by); ok.Size = new Size(bwOk, bh);
                 ok.Font = fBold;
-                ok.FlatStyle = FlatStyle.Flat; ok.FlatAppearance.BorderColor = Color.FromArgb(167, 167, 167);
-                ok.BackColor = Color.FromArgb(45, 45, 45); ok.ForeColor = Theme.Cyan;
+                ok.FlatStyle = FlatStyle.Flat; ok.FlatAppearance.BorderColor = Theme.G(167);
+                ok.BackColor = Theme.G(45); ok.ForeColor = Theme.Cyan;
                 Button cancel = new Button();
                 cancel.Text = "取消"; cancel.DialogResult = DialogResult.Cancel;
                 cancel.Location = new Point(W - M - bwCancel, by); cancel.Size = new Size(bwCancel, bh);
                 cancel.Font = fNorm;
-                cancel.FlatStyle = FlatStyle.Flat; cancel.FlatAppearance.BorderColor = Color.FromArgb(66, 66, 66);
-                cancel.BackColor = Color.FromArgb(27, 27, 27); cancel.ForeColor = Theme.Sub;
+                cancel.FlatStyle = FlatStyle.Flat; cancel.FlatAppearance.BorderColor = Theme.G(66);
+                cancel.BackColor = Theme.G(27); cancel.ForeColor = Theme.Sub;
                 ok.Click += delegate
                 {
                     string v = (tb.Text ?? "").Trim();
-                    if (v.Length == 0) { MessageBox.Show(dlg, "请输入文件名。", "裁切另存", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+                    if (v.Length == 0) { AppDialog.Info(dlg, scale, "裁切另存", "请输入文件名。"); return; }
                     baseName = v;
                     alsoFav = chk.Checked;
                     dlg.DialogResult = DialogResult.OK;
@@ -2582,7 +3120,7 @@ namespace PerfHud
             if (saved == null) { ShowStatus("裁切另存失败，请检查报告目录"); return; }
             pendingSelectPath = jp;
             RefreshData(true); // v2.33: 后台刷新并在结果到达后自动选中另存的新报告
-            ShowStatus("裁切报告已另存：" + Path.GetFileName(jp) + (alsoFav ? " · 已加入收藏夹" : ""));
+            ShowStatus("裁切完成，已删除原报告：" + Path.GetFileName(jp) + (alsoFav ? " · 已加入收藏夹" : ""));
             Invalidate();
         }
 
@@ -2605,7 +3143,7 @@ namespace PerfHud
             if (openMenu != null) { try { openMenu.Dispose(); } catch { } openMenu = null; }
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Renderer = new ToolStripProfessionalRenderer(new ReportColorTable());
-            menu.BackColor = Color.FromArgb(20, 20, 20);
+            menu.BackColor = Theme.G(20);
             menu.ForeColor = Theme.Text;
             menu.ShowImageMargin = false;
             menu.Font = UiDraw.Font(scale, 11f, false);
@@ -2615,7 +3153,7 @@ namespace PerfHud
                 MetricDef m = ReportMetrics.All[i];
                 ToolStripMenuItem it = new ToolStripMenuItem(m.Title);
                 it.ForeColor = Theme.Sub;
-                it.BackColor = Color.FromArgb(20, 20, 20);
+                it.BackColor = Theme.G(20);
                 it.Tag = i;
                 int chosen = i;
                 it.Click += delegate
@@ -2630,3 +3168,5 @@ namespace PerfHud
         }
     }
 }
+
+

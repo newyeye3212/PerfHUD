@@ -235,11 +235,11 @@ namespace PerfHud
             g.Clear(Theme.Bg);
             // window frame
             RectangleF all = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-            UiDraw.DrawRound(g, all, S(10), Color.FromArgb(61, 61, 61), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, all, S(10), Theme.G(61), Math.Max(1f, scale));
             // top bar
-            using (LinearGradientBrush tb = new LinearGradientBrush(R(0, 0, VW, 44), Color.FromArgb(25, 25, 25), Color.FromArgb(16, 16, 16), 0f))
+            using (LinearGradientBrush tb = new LinearGradientBrush(R(0, 0, VW, 44), Theme.G(25), Theme.G(16), 0f))
                 g.FillRectangle(tb, R(1, 1, VW - 2, 43));
-            using (Pen ln = new Pen(Color.FromArgb(36, 36, 36), Math.Max(1f, scale)))
+            using (Pen ln = new Pen(Theme.G(36), Math.Max(1f, scale)))
                 g.DrawLine(ln, S(1), S(44), S(VW - 1), S(44));
             using (LinearGradientBrush acc = new LinearGradientBrush(R(14, 10, 3.5f, 24), Theme.Cyan, Theme.Violet, 90f))
                 g.FillRectangle(acc, R(14, 10, 3.5f, 24));
@@ -249,8 +249,8 @@ namespace PerfHud
             // monitor selector (multi-monitor: each screen can host the desktop OSD + preview)
             RectangleF mr = MonitorRect();
             RectangleF mrPx = R(mr.X, mr.Y, mr.Width, mr.Height);
-            UiDraw.FillRound(g, mrPx, S(7), hoverMonitor ? Color.FromArgb(36, 36, 36) : Color.FromArgb(27, 27, 27));
-            UiDraw.DrawRound(g, mrPx, S(7), hoverMonitor ? Color.FromArgb(124, 124, 124) : Color.FromArgb(58, 58, 58), Math.Max(1f, scale));
+            UiDraw.FillRound(g, mrPx, S(7), hoverMonitor ? Theme.G(36) : Theme.G(27));
+            UiDraw.DrawRound(g, mrPx, S(7), hoverMonitor ? Theme.G(124) : Theme.G(58), Math.Max(1f, scale));
             Screen curMon = DisplayUtil.Resolve(c.OsdMonitor);
             string monText = DisplayUtil.ShortLabel(c.OsdMonitor) + " · " + curMon.Bounds.Width + "×" + curMon.Bounds.Height + " ▾";
             using (Font mf = UiDraw.Font(scale, 10f, false))
@@ -260,16 +260,16 @@ namespace PerfHud
             // add-options button (opens a grouped menu of disabled OSD items + blank line)
             RectangleF blk = BlankRect();
             RectangleF blkPx = R(blk.X, blk.Y, blk.Width, blk.Height);
-            UiDraw.FillRound(g, blkPx, S(7), hoverBlank ? Color.FromArgb(36, 36, 36) : Color.FromArgb(27, 27, 27));
-            UiDraw.DrawRound(g, blkPx, S(7), hoverBlank ? Color.FromArgb(124, 124, 124) : Color.FromArgb(58, 58, 58), Math.Max(1f, scale));
+            UiDraw.FillRound(g, blkPx, S(7), hoverBlank ? Theme.G(36) : Theme.G(27));
+            UiDraw.DrawRound(g, blkPx, S(7), hoverBlank ? Theme.G(124) : Theme.G(58), Math.Max(1f, scale));
             using (Font bf = UiDraw.Font(scale, 10f, false))
             using (SolidBrush bb = new SolidBrush(hoverBlank ? Theme.Cyan : Theme.Sub))
                 g.DrawString("＋ 添加选项", bf, bb, S(blk.X + 10), S(blk.Y + 5));
             // line-break button (opens CPU/GPU compact-row break dialog)
             RectangleF bk = BreakRect();
             RectangleF bkPx = R(bk.X, bk.Y, bk.Width, bk.Height);
-            UiDraw.FillRound(g, bkPx, S(7), hoverBreak ? Color.FromArgb(36, 36, 36) : Color.FromArgb(27, 27, 27));
-            UiDraw.DrawRound(g, bkPx, S(7), hoverBreak ? Color.FromArgb(124, 124, 124) : Color.FromArgb(58, 58, 58), Math.Max(1f, scale));
+            UiDraw.FillRound(g, bkPx, S(7), hoverBreak ? Theme.G(36) : Theme.G(27));
+            UiDraw.DrawRound(g, bkPx, S(7), hoverBreak ? Theme.G(124) : Theme.G(58), Math.Max(1f, scale));
             using (Font bf = UiDraw.Font(scale, 10f, false))
             using (SolidBrush bb = new SolidBrush(hoverBreak ? Theme.Cyan : Theme.Sub))
                 g.DrawString("≡ 分行…", bf, bb, S(bk.X + 12), S(bk.Y + 5));
@@ -277,15 +277,15 @@ namespace PerfHud
             RectangleF pin = PinRect();
             bool pinned = TopMost;
             RectangleF pinPx = R(pin.X, pin.Y, pin.Width, pin.Height);
-            UiDraw.FillRound(g, pinPx, S(7), pinned ? Color.FromArgb(45, 45, 45) : (hoverPin ? Color.FromArgb(36, 36, 36) : Color.FromArgb(27, 27, 27)));
-            UiDraw.DrawRound(g, pinPx, S(7), pinned ? Color.FromArgb(124, 124, 124) : Color.FromArgb(58, 58, 58), Math.Max(1f, scale));
+            UiDraw.FillRound(g, pinPx, S(7), pinned ? Theme.G(45) : (hoverPin ? Theme.G(36) : Theme.G(27)));
+            UiDraw.DrawRound(g, pinPx, S(7), pinned ? Theme.G(124) : Theme.G(58), Math.Max(1f, scale));
             using (Font pf = UiDraw.Font(scale, 10f, pinned))
             using (SolidBrush pb = new SolidBrush(pinned ? Theme.Cyan : Theme.Sub))
                 g.DrawString(pinned ? "● 已置顶" : "○ 置顶", pf, pb, S(pin.X + 10), S(pin.Y + 5));
             // close button
             RectangleF cr = CloseRect();
-            if (hoverClose) UiDraw.FillRound(g, R(cr.X, cr.Y, cr.Width, cr.Height), S(7), Color.FromArgb(66, 66, 66));
-            using (Pen cp = new Pen(hoverClose ? Color.FromArgb(224, 224, 224) : Theme.Muted, 1.5f * scale))
+            if (hoverClose) UiDraw.FillRound(g, R(cr.X, cr.Y, cr.Width, cr.Height), S(7), Theme.G(66));
+            using (Pen cp = new Pen(hoverClose ? Theme.G(224) : Theme.Muted, 1.5f * scale))
             {
                 float cx = S(cr.X + cr.Width / 2f), cy = S(cr.Y + cr.Height / 2f), d = 4.2f * scale;
                 g.DrawLine(cp, cx - d, cy - d, cx + d, cy + d);
@@ -299,13 +299,13 @@ namespace PerfHud
             using (GraphicsPath clip = UiDraw.Round(cpx, S(8)))
             {
                 g.SetClip(clip);
-                using (SolidBrush matte = new SolidBrush(Color.FromArgb(10, 10, 10))) g.FillRectangle(matte, cpx);
+                using (SolidBrush matte = new SolidBrush(Theme.G(10))) g.FillRectangle(matte, cpx);
                 GraphicsState saved = g.Save();
                 using (GraphicsPath mclip = UiDraw.Round(spx, S(5))) g.SetClip(mclip, CombineMode.Intersect);
-                using (LinearGradientBrush bg = new LinearGradientBrush(spx, Color.FromArgb(58, 58, 58), Color.FromArgb(17, 17, 17), 62f))
+                using (LinearGradientBrush bg = new LinearGradientBrush(spx, Theme.G(58), Theme.G(17), 62f))
                     g.FillRectangle(bg, spx);
                 // stylised game frame: hills + light shafts + subtle grid (fitted to selected monitor aspect ratio)
-                using (SolidBrush hill = new SolidBrush(Color.FromArgb(36, 36, 36)))
+                using (SolidBrush hill = new SolidBrush(Theme.G(36)))
                 {
                     PointF[] pts = new PointF[] {
                         new PointF(spx.Left, spx.Bottom), new PointF(spx.Left, spx.Bottom - spx.Height * 0.24f),
@@ -450,15 +450,15 @@ namespace PerfHud
                                 tmpDelRects[i] = dr;
                                 bool hot = hoverDelete && hoverRow == i;
                                 if (hot) UiDraw.FillRound(g, R(dr.X, dr.Y, dr.Width, dr.Height), S(4), Color.FromArgb(210, 70, 70, 70));
-                                using (Pen xp = new Pen(hot ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(190, 190, 190), Math.Max(1.2f, 1.25f * scale)))
+                                using (Pen xp = new Pen(hot ? Color.FromArgb(255, 255, 255, 255) : Theme.G(190), Math.Max(1.2f, 1.25f * scale)))
                                 {
                                     float cxd = S(dr.X + dr.Width / 2f), cyd = S(dr.Y + dr.Height / 2f), dd = 3.2f * scale;
                                     g.DrawLine(xp, cxd - dd, cyd - dd, cxd + dd, cyd + dd);
                                     g.DrawLine(xp, cxd + dd, cyd - dd, cxd - dd, cyd + dd);
                                 }
                             }
-                            Color vc = HexColor(pl.ColorHex, Color.FromArgb(237, 237, 237));
-                            Color lc = HexColor(pl.LabelColorHex, Color.FromArgb(180, 180, 180));
+                            Color vc = HexColor(pl.ColorHex, Theme.G(237));
+                            Color lc = HexColor(pl.LabelColorHex, Theme.G(180));
                             using (SolidBrush sb = new SolidBrush(Color.FromArgb(190, 0, 0, 0)))
                             using (SolidBrush lb = new SolidBrush(lc))
                             using (SolidBrush vb = new SolidBrush(vc))
@@ -485,7 +485,7 @@ namespace PerfHud
                             float gy0 = y0 + firstGraph * lineHL;
                             float gw0 = Math.Max(8, graphColsUsed) * cwLogical;
                             float gh0 = graphRows * lineHL;
-                            Color gcol = HexColor(rows[firstGraph].ColorHex, Color.FromArgb(200, 200, 200));
+                            Color gcol = HexColor(rows[firstGraph].ColorHex, Theme.G(200));
                             float gop = Math.Max(0.08f, Math.Min(1f, gcol.A / 255f));
                             SmoothGraphRenderer.Draw(g, new RectangleF(S(gx0), S(gy0), S(gw0), S(gh0)), graphSamples, graphCount, graphMaxMs,
                                 Color.FromArgb(255, gcol.R, gcol.G, gcol.B), gop);
@@ -506,8 +506,8 @@ namespace PerfHud
                 g.Restore(saved);
                 g.ResetClip();
             }
-            UiDraw.DrawRound(g, spx, S(5), Color.FromArgb(82, 82, 82), Math.Max(1f, scale));
-            UiDraw.DrawRound(g, cpx, S(8), Color.FromArgb(62, 62, 62), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, spx, S(5), Theme.G(82), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, cpx, S(8), Theme.G(62), Math.Max(1f, scale));
             // resize grip hint at bottom-right frame corner
             using (Pen rp = new Pen(Color.FromArgb(120, Theme.Dim), Math.Max(1f, 1.1f * scale)))
             {
@@ -632,7 +632,7 @@ namespace PerfHud
                         bool danger = acts[i][0] == "delete";
                         if (hot)
                             UiDraw.FillRound(g, R(br.X, br.Y, br.Width, br.Height), S(4), danger ? Color.FromArgb(85, 110, 52, 52) : Color.FromArgb(70, 78, 78, 78));
-                        using (SolidBrush tb = new SolidBrush(danger ? (hot ? Color.FromArgb(255, 190, 190) : Color.FromArgb(235, 160, 160)) : (hot ? Color.FromArgb(255, 255, 255) : Theme.Text)))
+                        using (SolidBrush tb = new SolidBrush(danger ? (hot ? Color.FromArgb(255, 190, 190) : Color.FromArgb(235, 160, 160)) : (hot ? Theme.G(255) : Theme.Text)))
                             g.DrawString(acts[i][1], f, tb, R(br.X, br.Y, br.Width, br.Height), sf);
                         cx += ws[i] + gap;
                     }
@@ -892,7 +892,7 @@ namespace PerfHud
 
         static void StyleMenuItem(ToolStripMenuItem mi)
         {
-            mi.BackColor = Color.FromArgb(26, 26, 26);
+            mi.BackColor = Theme.G(26);
             mi.ForeColor = Theme.Text;
         }
 
@@ -956,7 +956,7 @@ namespace PerfHud
             List<string> choices = GetSplitChoices(rows[idx]);
             if (choices.Count == 0) return;
             ContextMenuStrip menu = new ContextMenuStrip();
-            menu.BackColor = Color.FromArgb(22, 22, 22);
+            menu.BackColor = Theme.G(22);
             menu.ForeColor = Theme.Text;
             menu.ShowImageMargin = false;
             menu.Font = UiDraw.Font(scale, 10.5f, false);
@@ -1096,7 +1096,7 @@ namespace PerfHud
             RowCatalog.Normalize(c);
             bool insertAtBlank = !string.IsNullOrEmpty(replaceBlankId);
             ContextMenuStrip menu = new ContextMenuStrip();
-            menu.BackColor = Color.FromArgb(22, 22, 22);
+            menu.BackColor = Theme.G(22);
             menu.ForeColor = Theme.Text;
             menu.ShowImageMargin = false;
             menu.Font = UiDraw.Font(scale, 10.5f, false);
@@ -1184,7 +1184,7 @@ namespace PerfHud
             Screen cur = DisplayUtil.Resolve(c.OsdMonitor);
             Screen[] all = DisplayUtil.All;
             ContextMenuStrip menu = new ContextMenuStrip();
-            menu.BackColor = Color.FromArgb(22, 22, 22);
+            menu.BackColor = Theme.G(22);
             menu.ForeColor = Theme.Text;
             menu.ShowImageMargin = false;
             menu.Font = UiDraw.Font(scale, 10.5f, false);

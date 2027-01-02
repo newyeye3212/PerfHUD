@@ -12,6 +12,7 @@ namespace PerfHud
         readonly float scale;
         readonly PerfHudCore core;
         NumericUpDown numMax, numDays;
+        MiniToggle liveDrawTg;
         Panel gamePanel;
         TextBox txtAdd;
         readonly List<string> gameNames = new List<string>();
@@ -27,7 +28,7 @@ namespace PerfHud
             ShowInTaskbar = false;
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
-            ClientSize = new Size(S(660), S(612));
+            ClientSize = new Size(S(660), S(648));
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
             Font = UiDraw.Font(scale, 12f, false);
@@ -66,16 +67,16 @@ namespace PerfHud
 
         void Build()
         {
-            Color cardBg = Color.FromArgb(22, 22, 22);
+            Color cardBg = Theme.G(22);
             AddLbl(this, "报告库设置", 24, 12, 500, 30, Theme.Text, 17f, true, Theme.Bg);
-            AddLbl(this, "栏位 · 保存时间 · 按游戏开关「图像数据采集」", 24, 40, 560, 20, Theme.Muted, 10.2f, false, Theme.Bg).BackColor = Color.Transparent;
+            AddLbl(this, "栏位 · 保存时间 · 实时绘图 · 按游戏开关「图像数据采集」", 24, 40, 560, 20, Theme.Muted, 10.2f, false, Theme.Bg).BackColor = Color.Transparent;
             ModernButton close = AddBtn(this, "✕", 606, 12, 36, 30, delegate { DialogResult = DialogResult.Cancel; Close(); }, false);
             close.SetSmall(true);
 
             // ---- card 1: slots + retention ----
             Panel c1 = new Panel();
             c1.Location = new Point(S(24), S(74));
-            c1.Size = new Size(S(612), S(122));
+            c1.Size = new Size(S(612), S(154));
             c1.BackColor = cardBg;
             Controls.Add(c1);
 
@@ -86,7 +87,7 @@ namespace PerfHud
             numMax.Value = Math.Max(10, Math.Min(1000, core.Cfg.ReportMaxCount));
             numMax.Location = new Point(S(20), S(44));
             numMax.Size = new Size(S(136), S(30));
-            numMax.BackColor = Color.FromArgb(17, 17, 17);
+            numMax.BackColor = Theme.G(17);
             numMax.ForeColor = Theme.Text;
             numMax.BorderStyle = BorderStyle.FixedSingle;
             numMax.Font = UiDraw.Mono(scale, 13f, true);
@@ -100,7 +101,7 @@ namespace PerfHud
             numDays.Value = Math.Max(1, Math.Min(3650, core.Cfg.ReportRetentionDays));
             numDays.Location = new Point(S(330), S(44));
             numDays.Size = new Size(S(136), S(30));
-            numDays.BackColor = Color.FromArgb(17, 17, 17);
+            numDays.BackColor = Theme.G(17);
             numDays.ForeColor = Theme.Text;
             numDays.BorderStyle = BorderStyle.FixedSingle;
             numDays.Font = UiDraw.Mono(scale, 13f, true);
@@ -109,10 +110,16 @@ namespace PerfHud
 
             AddLbl(c1, "超出栏位数量、或超过保存时间的旧报告会在启动 / 每次对局结束 / 定时清理时自动删除（json + txt + csv + html 一并删除）。",
                 20, 86, 580, 22, Theme.Muted, 9.4f, false, cardBg);
+            AddLbl(c1, "对局中实时绘图（默认关闭；开启后边采样边构建/绘制报告，会增加性能开销）", 20, 116, 510, 24, Theme.Sub, 9.8f, false, cardBg);
+            liveDrawTg = new MiniToggle(scale);
+            liveDrawTg.Checked = core.Cfg.LiveReportDraw;
+            liveDrawTg.Location = new Point(S(548), S(116));
+            liveDrawTg.Size = new Size(S(46), S(22));
+            c1.Controls.Add(liveDrawTg);
 
             // ---- card 2: per-game chart capture ----
             Panel c2 = new Panel();
-            c2.Location = new Point(S(24), S(208));
+            c2.Location = new Point(S(24), S(242));
             c2.Size = new Size(S(612), S(340));
             c2.BackColor = cardBg;
             Controls.Add(c2);
@@ -140,20 +147,20 @@ namespace PerfHud
             gamePanel = new Panel();
             gamePanel.Location = new Point(S(20), S(62));
             gamePanel.Size = new Size(S(572), S(216));
-            gamePanel.BackColor = Color.FromArgb(17, 17, 17);
+            gamePanel.BackColor = Theme.G(17);
             gamePanel.AutoScroll = true;
             c2.Controls.Add(gamePanel);
 
             foreach (string n in names) AddGameRow(n);
             if (gameNames.Count == 0)
             {
-                AddLbl(gamePanel, "还没有记录到任何游戏，可在下方手动输入 exe 名添加。", 14, 12, 520, 22, Theme.Dim, 10.4f, false, Color.FromArgb(17, 17, 17));
+                AddLbl(gamePanel, "还没有记录到任何游戏，可在下方手动输入 exe 名添加。", 14, 12, 520, 22, Theme.Dim, 10.4f, false, Theme.G(17));
             }
 
             txtAdd = new TextBox();
             txtAdd.Location = new Point(S(20), S(288));
             txtAdd.Size = new Size(S(330), S(30));
-            txtAdd.BackColor = Color.FromArgb(17, 17, 17);
+            txtAdd.BackColor = Theme.G(17);
             txtAdd.ForeColor = Theme.Text;
             txtAdd.BorderStyle = BorderStyle.FixedSingle;
             txtAdd.Font = UiDraw.Font(scale, 11f, false);
@@ -166,20 +173,21 @@ namespace PerfHud
             AddBtn(c2, "添加", 476, 284, 62, 34, delegate { AddGameFromInput(); }, false);
 
             // ---- bottom buttons ----
-            AddBtn(this, "立即清理过期报告", 24, 560, 168, 38, delegate
+            AddBtn(this, "立即清理过期报告", 24, 596, 168, 38, delegate
             {
                 int n = core.RunReportCleanup("manual");
                 MessageBox.Show(FindFormSafe(), n > 0 ? ("已清理 " + n + " 份旧报告。") : "没有需要清理的旧报告。", "报告库清理", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }, false);
-            AddBtn(this, "确定", 466, 560, 84, 38, delegate
+            AddBtn(this, "确定", 466, 596, 84, 38, delegate
             {
                 core.Cfg.ReportMaxCount = (int)numMax.Value;
                 core.Cfg.ReportRetentionDays = (int)numDays.Value;
+                core.Cfg.LiveReportDraw = liveDrawTg.Checked;
                 for (int i = 0; i < gameNames.Count; i++) core.SetChartCaptureFor(gameNames[i], gameToggles[i].Checked);
                 DialogResult = DialogResult.OK;
                 Close();
             }, true);
-            AddBtn(this, "取消 (Esc)", 560, 560, 76, 38, delegate { DialogResult = DialogResult.Cancel; Close(); }, false);
+            AddBtn(this, "取消 (Esc)", 596, 560, 76, 38, delegate { DialogResult = DialogResult.Cancel; Close(); }, false);
         }
 
         Form FindFormSafe() { return FindForm(); }
@@ -197,7 +205,7 @@ namespace PerfHud
             if (string.IsNullOrEmpty(name)) return;
             for (int i = 0; i < gameNames.Count; i++) if (string.Equals(gameNames[i], name, StringComparison.OrdinalIgnoreCase)) return;
             int idx = gameNames.Count;
-            Color rowBg = (idx % 2 == 0) ? Color.FromArgb(20, 20, 20) : Color.FromArgb(17, 17, 17);
+            Color rowBg = (idx % 2 == 0) ? Theme.G(20) : Theme.G(17);
             int rowH = 34;
             Panel row = new Panel();
             row.Location = new Point(S(4), S(idx * rowH + 4));
@@ -242,10 +250,10 @@ namespace PerfHud
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             g.Clear(Theme.Bg);
-            UiDraw.DrawRound(g, new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), S(10), Color.FromArgb(61, 61, 61), Math.Max(1f, scale));
-            UiDraw.DrawRound(g, new RectangleF(S(24), S(74), S(612), S(122)), S(8), Color.FromArgb(47, 47, 47), Math.Max(1f, scale));
-            UiDraw.DrawRound(g, new RectangleF(S(24), S(208), S(612), S(340)), S(8), Color.FromArgb(47, 47, 47), Math.Max(1f, scale));
-            UiDraw.DrawRound(g, new RectangleF(S(44), S(270), S(572), S(216)), S(6), Color.FromArgb(42, 42, 42), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), S(10), Theme.G(61), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, new RectangleF(S(24), S(74), S(612), S(122)), S(8), Theme.G(47), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, new RectangleF(S(24), S(208), S(612), S(340)), S(8), Theme.G(47), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, new RectangleF(S(44), S(270), S(572), S(216)), S(6), Theme.G(42), Math.Max(1f, scale));
         }
     }
 }

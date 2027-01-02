@@ -75,7 +75,7 @@ namespace PerfHud
             ModernButton close = AddBtn("✕", 706, 12, 36, 30, delegate { DialogResult = DialogResult.Cancel; Close(); }, false);
             close.SetSmall(true);
 
-            Color cardBg = Color.FromArgb(22, 22, 22);
+            Color cardBg = Theme.G(22);
             BuildColumn("CPU 横排", 24, 366, cardBg, CpuIds, CpuText, current, true);
             BuildColumn("GPU 横排", 398, 338, cardBg, GpuIds, GpuText, current, false);
 
@@ -120,10 +120,10 @@ namespace PerfHud
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             g.Clear(Theme.Bg);
-            UiDraw.DrawRound(g, new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), S(10), Color.FromArgb(61, 61, 61), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), S(10), Theme.G(61), Math.Max(1f, scale));
             // card borders
-            UiDraw.DrawRound(g, new RectangleF(S(24), S(72), S(366), S(436)), S(8), Color.FromArgb(47, 47, 47), Math.Max(1f, scale));
-            UiDraw.DrawRound(g, new RectangleF(S(398), S(72), S(338), S(436)), S(8), Color.FromArgb(47, 47, 47), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, new RectangleF(S(24), S(72), S(366), S(436)), S(8), Theme.G(47), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, new RectangleF(S(398), S(72), S(338), S(436)), S(8), Theme.G(47), Math.Max(1f, scale));
         }
     }
 }

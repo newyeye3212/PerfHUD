@@ -25,7 +25,7 @@ namespace PerfHud
         public float[] SamplesMs = new float[0];
         public int Count;
         public float MaxMs = 50f;
-        public Color LineColor = Color.FromArgb(200, 200, 200);
+        public Color LineColor = Theme.G(200);
         public float Opacity = 1f;
     }
 

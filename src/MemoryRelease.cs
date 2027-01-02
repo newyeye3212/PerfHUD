@@ -1,4 +1,5 @@
-using System;
+﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
@@ -9,6 +10,24 @@ namespace PerfHud
     {
         [DllImport("psapi.dll", SetLastError = true)]
         static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentProcess();
+
+        /// <summary>v3.14: 批量加载/大块释放后整理托管堆（含 LOH 压缩）并把本进程工作集归还系统；只影响本进程。</summary>
+        public static void TrimSelf()
+        {
+            try
+            {
+                // 大对象堆（字符串/数组/反序列化缓冲）需要显式 CompactOnce 才会压缩，否则 LOH 段会一直占着私有内存
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Forced, true, true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(2, GCCollectionMode.Forced, true, false);
+            }
+            catch { }
+            try { EmptyWorkingSet(GetCurrentProcess()); } catch { }
+        }
 
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
@@ -40,6 +59,12 @@ namespace PerfHud
         [DllImport("user32.dll")]
         static extern bool CloseClipboard();
 
+        [DllImport("user32.dll")]
+        static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
 
@@ -68,22 +93,26 @@ namespace PerfHud
             double before = FreeGB();
             int skipped = 0;
             int self = Process.GetCurrentProcess().Id;
+            int fgPid = 0;
+            try { uint fp; IntPtr fw = GetForegroundWindow(); if (fw != IntPtr.Zero && GetWindowThreadProcessId(fw, out fp) != 0) fgPid = (int)fp; } catch { }
 
-            // 1. 把每个进程的工作集尽量换出/释放回物理内存（跳过系统关键进程、PerfHUD/HWiNFO/RTSS 以及记住“不清理”的进程）
+            // 1. v2.72: only trim a small set of large background working sets.
+            //    - never touch the foreground app / active game / protected processes
+            //    - skip small processes (< 160 MB), which aren't worth the page faults and disk reads caused by re-loading them later
+            //    - do NOT run ProcessIdleTasks or empty the recycle bin here: both triggered heavy disk reads (~400 MB/s) after "release memory"
+            List<int[]> candidates = new List<int[]>();
             Process[] procs = Process.GetProcesses();
             foreach (Process p in procs)
             {
                 try
                 {
-                    if (p.Id == self || (extraSkipPid > 0 && p.Id == extraSkipPid)) continue;
+                    if (p.Id == self || p.Id <= 4 || (extraSkipPid > 0 && p.Id == extraSkipPid) || (fgPid > 0 && p.Id == fgPid)) continue;
                     string name = PcCleaner.NormName(p.ProcessName);
                     if (PcCleaner.IsProtectedName(cfg, name)) { skipped++; continue; }
-                    IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, false, p.Id);
-                    if (h != IntPtr.Zero)
-                    {
-                        EmptyWorkingSet(h);
-                        CloseHandle(h);
-                    }
+                    long ws = 0;
+                    try { ws = p.WorkingSet64; } catch { continue; }
+                    if (ws < 160L * 1024 * 1024) continue;
+                    candidates.Add(new int[] { p.Id, (int)Math.Min(int.MaxValue, ws / (1024 * 1024)) });
                 }
                 catch { }
                 finally
@@ -91,35 +120,30 @@ namespace PerfHud
                     try { p.Dispose(); } catch { }
                 }
             }
+            candidates.Sort(delegate(int[] a, int[] b) { return b[1].CompareTo(a[1]); });
+            int limit = Math.Min(12, candidates.Count);
+            for (int i = 0; i < limit; i++)
+            {
+                try
+                {
+                    IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, false, candidates[i][0]);
+                    if (h != IntPtr.Zero)
+                    {
+                        EmptyWorkingSet(h);
+                        CloseHandle(h);
+                    }
+                }
+                catch { }
+            }
 
-            // 2. 清空剪贴板
+            // 2. 清空剪贴板（仅内存操作，不产生磁盘 IO）
             try
             {
                 if (OpenClipboard(IntPtr.Zero)) { EmptyClipboard(); CloseClipboard(); }
             }
             catch { }
 
-            // 3. 清空回收站（不弹确认/进度/声音）—— v2.64: 回收站很大时可能清理很久，放后台线程执行，不阻塞一键净机返回
-            try
-            {
-                System.Threading.ThreadPool.QueueUserWorkItem(delegate
-                {
-                    try { SHEmptyRecycleBin(IntPtr.Zero, null, 7); } catch { }
-                });
-            }
-            catch { }
-
-            // 4. 触发系统空闲任务回收内存
-            try
-            {
-                ProcessStartInfo si = new ProcessStartInfo("rundll32.exe", "advapi32.dll,ProcessIdleTasks");
-                si.WindowStyle = ProcessWindowStyle.Hidden;
-                si.CreateNoWindow = true;
-                Process.Start(si);
-            }
-            catch { }
-
-            System.Threading.Thread.Sleep(800);
+            System.Threading.Thread.Sleep(260);
             double after = FreeGB();
             double diff = Math.Round(after - before, 2);
             if (diff < 0) diff = 0;

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -13,10 +13,29 @@ namespace PerfHud
     public class HwReading
     {
         public int Type;          // HWiNFO SENSOR_READING_TYPE
+        public int SensorIndex;
         public string SensorName;
         public string Label;
         public string Unit;
         public double Value;
+    }
+
+    public class GpuDeviceReading
+    {
+        public string Name = "";
+        public double Temp = double.NaN, Hot = double.NaN, D3DLoad = double.NaN, Load = double.NaN;
+        public double Clock = double.NaN, Power = double.NaN, Fan = double.NaN, FanPct = double.NaN;
+        public double MemClock = double.NaN, MemTemp = double.NaN;
+        public double VramUsedMb = double.NaN, VramTotalMb = double.NaN, RamPct = double.NaN;
+        public int ReadingCount;
+    }
+
+    public class DiskDeviceReading
+    {
+        public string Name = "";
+        public string ShortName = "";
+        public double Temp = double.NaN;
+        public int ReadingCount;
     }
 
     public class Snapshot
@@ -50,6 +69,8 @@ namespace PerfHud
         }
         public List<string> Extras = new List<string>();
         public string CpuName = "", GpuName = "";
+        public List<GpuDeviceReading> Gpus = new List<GpuDeviceReading>();
+        public List<DiskDeviceReading> Disks = new List<DiskDeviceReading>();
         public bool CpuTempValid = true;
     }
 
@@ -493,12 +514,13 @@ namespace PerfHud
                 if (cachedMetaReadings != n || metaLabel == null)
                 {
                     cachedMetaReadings = n;
-                    metaType = new int[n]; metaLabel = new string[n]; metaUnit = new string[n]; metaSensorName = new string[n];
+                    metaType = new int[n]; metaSIdx = new int[n]; metaLabel = new string[n]; metaUnit = new string[n]; metaSensorName = new string[n];
                     for (int i = 0; i < n; i++)
                     {
                         int e = readingOff + i * readingSize;
                         metaType[i] = System.Runtime.InteropServices.Marshal.ReadInt32(pView, e + 0);
                         int sIdx = System.Runtime.InteropServices.Marshal.ReadInt32(pView, e + 4);
+                        metaSIdx[i] = sIdx;
                         string label = ReadStr(e + 140, 128);
                         if (label.Length == 0) label = ReadStr(e + 12, 128);
                         metaLabel[i] = label;
@@ -513,7 +535,7 @@ namespace PerfHud
                     double val = BitConverter.Int64BitsToDouble(System.Runtime.InteropServices.Marshal.ReadInt64(pView, e + 284));
                     if (double.IsNaN(val) || double.IsInfinity(val)) continue;
                     HwReading r = new HwReading();
-                    r.Type = metaType[i]; r.Label = metaLabel[i]; r.Unit = metaUnit[i]; r.SensorName = metaSensorName[i]; r.Value = val;
+                    r.Type = metaType[i]; r.SensorIndex = metaSIdx[i]; r.Label = metaLabel[i]; r.Unit = metaUnit[i]; r.SensorName = metaSensorName[i]; r.Value = val;
                     list.Add(r);
                 }
                 return list;
@@ -1107,6 +1129,261 @@ namespace PerfHud
                     if (hit != null) snap.Extras.Add(FormatExtra(hit));
                 }
             }
+
+            MapMultiDevices(snap, all);
+        }
+
+        // v3.12: collect every GPU / every temperature-capable drive separately so the panel can list them all.
+        static void MapMultiDevices(Snapshot snap, List<HwReading> all)
+        {
+            snap.Gpus.Clear();
+            snap.Disks.Clear();
+
+            // ---- group GPU sensors ----
+            // HWiNFO may expose one physical card as several sensor groups with the same name
+            // (main GPU group + auxiliary VRM/board group). Merge those; only multiple load-capable
+            // groups with the same name are treated as separate identical cards.
+            Dictionary<string, List<List<HwReading>>> gpuByName = new Dictionary<string, List<List<HwReading>>>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, Dictionary<int, List<HwReading>>> gpuIndex = new Dictionary<string, Dictionary<int, List<HwReading>>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < all.Count; i++)
+            {
+                HwReading r = all[i];
+                if (r == null || string.IsNullOrEmpty(r.SensorName)) continue;
+                if (!IsGpuSensorName(r.SensorName)) continue;
+                string nm = r.SensorName.Trim();
+                Dictionary<int, List<HwReading>> byIdx;
+                if (!gpuIndex.TryGetValue(nm, out byIdx)) { byIdx = new Dictionary<int, List<HwReading>>(); gpuIndex[nm] = byIdx; gpuByName[nm] = new List<List<HwReading>>(); }
+                List<HwReading> g;
+                if (!byIdx.TryGetValue(r.SensorIndex, out g)) { g = new List<HwReading>(); byIdx[r.SensorIndex] = g; gpuByName[nm].Add(g); }
+                g.Add(r);
+            }
+            List<GpuDeviceReading> gpus = new List<GpuDeviceReading>();
+            foreach (KeyValuePair<string, List<List<HwReading>>> kv in gpuByName)
+            {
+                List<List<HwReading>> sub = kv.Value;
+                List<List<HwReading>> primary = new List<List<HwReading>>();
+                for (int i = 0; i < sub.Count; i++) if (IsGpuPrimaryGroup(sub[i])) primary.Add(sub[i]);
+                if (primary.Count == 0) primary.AddRange(sub);
+                for (int pi = 0; pi < primary.Count; pi++)
+                {
+                    List<HwReading> merged;
+                    if (primary.Count == 1)
+                    {
+                        merged = new List<HwReading>();
+                        for (int i = 0; i < sub.Count; i++) merged.AddRange(sub[i]);
+                    }
+                    else merged = primary[pi];
+                    if (merged.Count == 0) continue;
+                    GpuDeviceReading dev = ReadGpuDevice(merged);
+                    if (dev == null) continue;
+                    // identical cards: keep both, add an ordinal suffix to the next one
+                    string baseName = dev.Name;
+                    int dup = 1;
+                    for (int k = 0; k < gpus.Count; k++) if (gpus[k].Name == dev.Name) dup++;
+                    if (dup > 1) dev.Name = baseName + " #" + dup.ToString(CultureInfo.InvariantCulture);
+                    gpus.Add(dev);
+                }
+            }
+            // discrete card with VRAM first, then the sensor with most readings
+            gpus.Sort(delegate(GpuDeviceReading a, GpuDeviceReading b)
+            {
+                int sa = (!double.IsNaN(a.VramTotalMb) && a.VramTotalMb > 0 ? 100000 : 0) + a.ReadingCount;
+                int sb = (!double.IsNaN(b.VramTotalMb) && b.VramTotalMb > 0 ? 100000 : 0) + b.ReadingCount;
+                return sb.CompareTo(sa);
+            });
+            snap.Gpus.AddRange(gpus);
+            if (gpus.Count > 0) ApplyPrimaryGpu(snap, gpus[0]);
+
+            // ---- group drive temperature sensors by physical sensor index ----
+            Dictionary<int, List<HwReading>> diskMap = new Dictionary<int, List<HwReading>>();
+            List<List<HwReading>> diskGroups = new List<List<HwReading>>();
+            for (int i = 0; i < all.Count; i++)
+            {
+                HwReading r = all[i];
+                if (r == null || string.IsNullOrEmpty(r.SensorName)) continue;
+                if (!IsDriveSensorName(r.SensorName)) continue;
+                int key = r.SensorIndex;
+                List<HwReading> g;
+                if (!diskMap.TryGetValue(key, out g)) { g = new List<HwReading>(); diskMap[key] = g; diskGroups.Add(g); }
+                g.Add(r);
+            }
+            List<DiskDeviceReading> disks = new List<DiskDeviceReading>();
+            for (int di = 0; di < diskGroups.Count; di++)
+            {
+                List<HwReading> grp = diskGroups[di];
+                if (grp.Count == 0) continue;
+                HwReading chosen = null;
+                string[] primaryLabels = { "磁盘温度", "Drive Temperature", "Temperature", "硬盘温度", "温度", "Temp" };
+                for (int k = 0; k < primaryLabels.Length && chosen == null; k++)
+                {
+                    for (int j = 0; j < grp.Count; j++)
+                    {
+                        HwReading r = grp[j];
+                        if (r.Type != 1 || r.Value <= 0 || r.Value >= 120) continue;
+                        if (string.Equals(r.Label.Trim(), primaryLabels[k], StringComparison.OrdinalIgnoreCase)) { chosen = r; break; }
+                    }
+                }
+                if (chosen == null)
+                {
+                    for (int j = 0; j < grp.Count && chosen == null; j++)
+                    {
+                        HwReading r = grp[j];
+                        if (r.Type == 1 && r.Value > 0 && r.Value < 120 && ContainsAny(r.Label, "Temperature", "温度", "Temp")) chosen = r;
+                    }
+                }
+                if (chosen == null) continue; // this drive exposes no temperature sensor
+                DiskDeviceReading d = new DiskDeviceReading();
+                d.Name = grp[0].SensorName.Trim();
+                d.ShortName = CleanDiskName(d.Name);
+                d.Temp = chosen.Value;
+                d.ReadingCount = grp.Count;
+                for (int k = 0; k < disks.Count; k++) if (disks[k].ShortName == d.ShortName) { d.ShortName = d.ShortName + " #" + (k + 2).ToString(CultureInfo.InvariantCulture); break; }
+                disks.Add(d);
+            }
+            disks.Sort(delegate(DiskDeviceReading a, DiskDeviceReading b) { return string.Compare(a.ShortName, b.ShortName, StringComparison.OrdinalIgnoreCase); });
+            snap.Disks.AddRange(disks);
+            double maxTemp = double.NaN;
+            for (int i = 0; i < disks.Count; i++) if (double.IsNaN(maxTemp) || disks[i].Temp > maxTemp) maxTemp = disks[i].Temp;
+            if (!double.IsNaN(maxTemp)) snap.DiskTemp = maxTemp;
+        }
+
+        static bool IsGpuPrimaryGroup(List<HwReading> grp)
+        {
+            for (int i = 0; i < grp.Count; i++)
+            {
+                HwReading r = grp[i];
+                if (r.Type == 7 && (r.Label.IndexOf("Load", StringComparison.OrdinalIgnoreCase) >= 0 || r.Label.IndexOf("Usage", StringComparison.OrdinalIgnoreCase) >= 0 || r.Label.IndexOf("使用率", StringComparison.OrdinalIgnoreCase) >= 0)) return true;
+                if ((r.Type == 8 || r.Type == -1) && ContainsAny(r.Label, "分配显存", "可用显存", "GPU Memory")) return true;
+            }
+            return false;
+        }
+
+        static bool IsGpuSensorName(string sn)
+        {
+            return ContainsAny(sn, "RTX", "GeForce", "Radeon", "Arc ", "Arc(", "GPU [#", "NVIDIA", "Intel(R) Graphics", "Intel Graphics", "UHD Graphics", "Iris Xe", "Iris Graphics");
+        }
+
+        static bool IsDriveSensorName(string sn)
+        {
+            // Only real drive sensor groups (Drive: / S.M.A.R.T.: ...), never GPU/CPU sensors.
+            if (IsGpuSensorName(sn)) return false;
+            return ContainsAny(sn, "Drive", "S.M.A.R.T.", "SMART", "Disk", "SSD", "NVMe", "HDD", "硬盘", "存储", "固态");
+        }
+
+        static string CleanDiskName(string n)
+        {
+            n = (n ?? "").Trim();
+            string[] prefixes = { "S.M.A.R.T.:", "SMART:", "Drive:", "Disk:", "硬盘:" };
+            for (int i = 0; i < prefixes.Length; i++)
+                if (n.StartsWith(prefixes[i], StringComparison.OrdinalIgnoreCase)) { n = n.Substring(prefixes[i].Length).Trim(); break; }
+            // drop the serial-number parentheses right before the drive-letter bracket
+            int p = n.IndexOf(" ("); int q = p >= 0 ? n.IndexOf(") [", p, StringComparison.Ordinal) : -1;
+            if (p > 0 && q > p) n = n.Remove(p, q + 1 - p);
+            n = n.Replace(", ", " ");
+            return n.Length == 0 ? "硬盘" : n;
+        }
+
+        static GpuDeviceReading ReadGpuDevice(List<HwReading> gpu)
+        {
+            GpuDeviceReading d = new GpuDeviceReading();
+            d.Name = gpu[0].SensorName.Trim();
+            d.ReadingCount = gpu.Count;
+            HwReading r0 = PickByLabel(gpu, 1, "GPU Temperature", "GPU Temp", "Core Temperature", "GPU 温度", "核心温度");
+            if (r0 == null)
+            {
+                for (int i = 0; i < gpu.Count; i++)
+                {
+                    HwReading r = gpu[i];
+                    if (r.Type == 1 && !ContainsAny(r.Label, "Memory", "Hot", "Hotspot", "Junction", "显存", "热点", "结温")) { r0 = r; break; }
+                }
+            }
+            if (r0 != null && r0.Value > 0) d.Temp = r0.Value;
+            r0 = PickByLabel(gpu, 1, "Hot Spot", "Hotspot", "Junction", "热点");
+            if (r0 != null && r0.Value > 0 && !ContainsAny(r0.Label, "显存", "Memory")) d.Hot = r0.Value;
+            r0 = PickByLabel(gpu, 7, "GPU Core Load", "GPU Usage", "Core Load", "GPU Load", "Utilization", "GPU 核心使用率", "核心使用率");
+            if (r0 == null)
+            {
+                for (int i = 0; i < gpu.Count; i++)
+                    if (gpu[i].Type == 7 && !ContainsAny(gpu[i].Label, "Memory", "Controller", "Bus", "显存", "总线", "控制器") && gpu[i].Unit == "%") { r0 = gpu[i]; break; }
+            }
+            if (r0 != null) d.Load = r0.Value;
+            r0 = PickByLabel(gpu, 7, "GPU D3D Usage", "D3D Usage", "D3D 使用率", "D3D使用率", "3D Usage");
+            if (r0 != null && r0.Value >= 0 && r0.Value <= 100) d.D3DLoad = r0.Value;
+            r0 = PickByLabel(gpu, 6, "GPU Clock", "Graphics Clock", "Core Clock", "GPU 频率");
+            if (r0 != null) d.Clock = r0.Value;
+            else
+            {
+                for (int i = 0; i < gpu.Count; i++)
+                {
+                    HwReading r = gpu[i];
+                    if (r.Type == 6 && !ContainsAny(r.Label, "Memory", "Effective", "Video", "显存", "有效", "视频", "Crossbar", "总线")) { d.Clock = r.Value; break; }
+                }
+            }
+            r0 = PickByLabel(gpu, 5, "Total GPU Power", "GPU Power", "GPU Chip Power", "Package Power", "GPU 功率");
+            if (r0 != null) d.Power = r0.Value;
+            r0 = PickByLabel(gpu, 3, "GPU Fan", "Fan 1", "Fan1", "Fan", "GPU 风扇");
+            if (r0 != null) d.Fan = r0.Value;
+            r0 = PickByLabel(gpu, 6, "GPU Memory Clock", "Memory Clock", "VRAM Clock", "显存频率");
+            if (r0 != null && r0.Value > 0) d.MemClock = r0.Value;
+            r0 = PickByLabel(gpu, 1, "GPU Memory Junction Temperature", "GPU Memory Temperature", "VRAM Temperature", "Memory Junction", "显存结温", "显存温度", "结温");
+            if (r0 != null && r0.Value > 0 && r0.Value < 150) d.MemTemp = r0.Value;
+            for (int i = 0; i < gpu.Count; i++)
+            {
+                HwReading r = gpu[i];
+                if (ContainsAny(r.Label, "Fan", "风扇") && r.Unit != null && r.Unit.IndexOf('%') >= 0 && r.Value >= 0 && r.Value <= 100) { d.FanPct = r.Value; break; }
+            }
+            r0 = PickByLabel(gpu, -1, "GPU Memory Usage", "Memory Usage", "VRAM Usage", "分配显存", "GPU D3D 专用显存", "GPU 内存使用");
+            if (r0 == null) r0 = PickByLabel(gpu, 8, "分配显存", "GPU Memory Allocated");
+            if (r0 != null)
+            {
+                string u = (r0.Unit ?? "").ToUpperInvariant();
+                double v = r0.Value;
+                if (u == "GB") v *= 1024;
+                else if (u == "%") v = double.NaN;
+                if (!double.IsNaN(v)) d.VramUsedMb = v;
+            }
+            r0 = PickByLabel(gpu, -1, "GPU Memory Total", "Memory Total", "显存总量", "显存总共");
+            if (r0 != null && r0.Value > 0)
+            {
+                double v = r0.Value;
+                if ((r0.Unit ?? "").ToUpperInvariant() == "GB") v *= 1024;
+                d.VramTotalMb = v;
+            }
+            else if (!double.IsNaN(d.VramUsedMb))
+            {
+                HwReading avail = PickByLabel(gpu, 8, "可用显存", "Available Memory");
+                if (avail != null && avail.Value > 0)
+                {
+                    double av = avail.Value;
+                    if ((avail.Unit ?? "").ToUpperInvariant() == "GB") av *= 1024;
+                    d.VramTotalMb = d.VramUsedMb + av;
+                }
+            }
+            HwReading vramPct = PickByLabel(gpu, 7, "显存使用", "GPU Memory Usage", "Memory Usage");
+            if (vramPct != null && vramPct.Unit == "%" && vramPct.Value >= 0 && vramPct.Value <= 100) d.RamPct = vramPct.Value;
+            if (double.IsNaN(d.RamPct) && !double.IsNaN(d.VramUsedMb) && !double.IsNaN(d.VramTotalMb) && d.VramTotalMb > 0)
+                d.RamPct = 100.0 * d.VramUsedMb / d.VramTotalMb;
+            return d;
+        }
+
+        static void ApplyPrimaryGpu(Snapshot snap, GpuDeviceReading p)
+        {
+            if (p == null) return;
+            snap.GpuName = p.Name;
+            if (!double.IsNaN(p.Temp)) snap.GpuTemp = p.Temp;
+            if (!double.IsNaN(p.Hot)) snap.GpuHot = p.Hot;
+            if (!double.IsNaN(p.Load)) snap.GpuLoad = p.Load;
+            if (!double.IsNaN(p.D3DLoad)) snap.GpuD3DLoad = p.D3DLoad;
+            if (!double.IsNaN(p.Clock)) snap.GpuClock = p.Clock;
+            if (!double.IsNaN(p.Power)) snap.GpuPower = p.Power;
+            if (!double.IsNaN(p.Fan)) snap.GpuFan = p.Fan;
+            if (!double.IsNaN(p.FanPct)) snap.GpuFanPct = p.FanPct;
+            if (!double.IsNaN(p.MemClock)) snap.GpuMemClock = p.MemClock;
+            if (!double.IsNaN(p.MemTemp)) snap.GpuMemTemp = p.MemTemp;
+            if (!double.IsNaN(p.VramUsedMb)) snap.GpuVramUsedMb = p.VramUsedMb;
+            if (!double.IsNaN(p.VramTotalMb)) snap.GpuVramTotalMb = p.VramTotalMb;
+            if (!double.IsNaN(p.RamPct)) snap.GpuRamPct = p.RamPct;
+            if (!double.IsNaN(snap.GpuRamPct)) snap.GpuVramPct = snap.GpuRamPct;
         }
 
         static string FormatExtra(HwReading r)
@@ -1147,6 +1424,7 @@ namespace PerfHud
         public string StatusLine = "";
         public event Action<Snapshot> Updated;
         public volatile bool PreciseHw = true;   // v2.55: false = 不读取 HWiNFO 共享内存，回退 LHM（性能模式）
+        public volatile int HwPollMs = 1000;     // v3.14: 精确读数模式下读取 HWiNFO 共享内存的周期（1000 / 500 / 250 ms）
 
         public Snapshot Current { get { return current; } }
 
@@ -1298,27 +1576,10 @@ namespace PerfHud
                 // v2.51: network polling disabled entirely (GetAllNetworkInterfaces every second caused periodic overhead)
                 snap.NetDownKBps = double.NaN; snap.NetUpKBps = double.NaN;
 
-                // ---- disk read/write/busy via PDH (_Total physical disk), 1Hz sample is enough ----
-                try
-                {
-                    if ((DateTime.Now - lastDiskPoll).TotalMilliseconds >= 2000)
-                    {
-                        lastDiskPoll = DateTime.Now;
-                        if (!pdisk.IsOpen && (DateTime.Now - lastDiskOpenTry).TotalSeconds >= 10)
-                        {
-                            lastDiskOpenTry = DateTime.Now;
-                            pdisk.Open(); // primed; first rate read next poll
-                        }
-                        if (pdisk.IsOpen)
-                        {
-                            pdisk.Update();
-                            if (!double.IsNaN(pdisk.ReadKBps)) snap.DiskReadKBps = pdisk.ReadKBps;
-                            if (!double.IsNaN(pdisk.WriteKBps)) snap.DiskWriteKBps = pdisk.WriteKBps;
-                            if (double.IsNaN(snap.DiskBusy) && !double.IsNaN(pdisk.BusyPct)) snap.DiskBusy = pdisk.BusyPct;
-                        }
-                    }
-                }
-                catch { }
+                // v2.75: 磁盘实时读取/写入/占用率采集已关闭（不再轮询 PhysicalDisk PDH 计数器，也不在后台打开磁盘性能查询）
+                snap.DiskReadKBps = double.NaN;
+                snap.DiskWriteKBps = double.NaN;
+                snap.DiskBusy = double.NaN;
 
                 // ---- per-core clock/load fallback via PDH (+ physical topology) ----
                 try
@@ -1373,6 +1634,7 @@ namespace PerfHud
                 catch { }
 
                 current = snap;
+                int hwPoll = PreciseHw ? Math.Max(100, Math.Min(5000, HwPollMs)) : 2000;
                 try
                 {
                     string coreInfo = snap.CoreClockSource.Length > 0 ? (" 核心频率:" + snap.CoreClockSource + " " + snap.CoreCount + "核") : "";
@@ -1380,17 +1642,27 @@ namespace PerfHud
                             ? "LHM 管理员直读 (CPU 温度/功耗可用)"
                             : "LHM 降级 (GPU/内存可用，CPU 温度/功耗需以管理员运行或 HWiNFO)";
                     StatusLine = snap.Source == "HWiNFO"
-                        ? ("HWiNFO (共享内存, " + snap.ReadingCount + " 项)" + coreInfo)
+                        ? ("HWiNFO (共享内存, " + snap.ReadingCount + " 项 · " + hwPoll + " ms)" + coreInfo)
                         : ("LHM 性能模式" + coreInfo);
                     Action<Snapshot> ev = Updated;
                     if (ev != null) ev(snap);
                 }
                 catch { }
-                // v2.52: sensor polling reduced to 1 Hz to cut background CPU/GC overhead while gaming.
-                // v2.55: 性能模式（关闭精确读数）进一步降到 2 秒一次。
-                int sleepSteps = PreciseHw ? 10 : 20;
-                for (int i = 0; i < sleepSteps && running; i++) Thread.Sleep(100);
+                // v2.52: 默认 1 Hz 轮询以降低后台 CPU/GC 开销。
+                // v2.55: 性能模式（关闭精确读数）降到 2 秒一次。
+                // v3.14: 精确读数模式按 HwPollMs（1000 / 500 / 250 ms）分片休眠，设置变更后下一轮立即生效。
+                int slept = 0;
+                while (slept < hwPoll && running)
+                {
+                    int chunk = Math.Min(50, hwPoll - slept);
+                    Thread.Sleep(chunk);
+                    slept += chunk;
+                    if (PreciseHw) hwPoll = Math.Max(100, Math.Min(5000, HwPollMs));
+                    else hwPoll = 2000;
+                }
             }
         }
     }
 }
+
+

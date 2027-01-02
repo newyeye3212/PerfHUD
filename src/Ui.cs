@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -11,22 +11,144 @@ namespace PerfHud
 {
     public static class Theme
     {
-        public static readonly Color Bg = Color.FromArgb(11, 11, 11);
-        public static readonly Color SideBg = Color.FromArgb(13, 13, 13);
-        public static readonly Color ContentBg = Color.FromArgb(15, 15, 15);
-        public static readonly Color Card = Color.FromArgb(22, 22, 22);
-        public static readonly Color Card2 = Color.FromArgb(18, 18, 18);
-        public static readonly Color Field = Color.FromArgb(16, 16, 16);
-        public static readonly Color Border = Color.FromArgb(43, 43, 43);
-        public static readonly Color Text = Color.FromArgb(237, 237, 237);
-        public static readonly Color Sub = Color.FromArgb(198, 198, 198);
-        public static readonly Color Muted = Color.FromArgb(151, 151, 151);
-        public static readonly Color Dim = Color.FromArgb(104, 104, 104);
-        public static readonly Color Cyan = Color.FromArgb(167, 167, 167);
-        public static readonly Color Violet = Color.FromArgb(146, 146, 146);
-        public static readonly Color Green = Color.FromArgb(175, 175, 175);
-        public static readonly Color Amber = Color.FromArgb(199, 199, 199);
-        public static readonly Color Pink = Color.FromArgb(163, 163, 163);
+        // v2.68: 可切换界面风格（classic = 经典黑白 / thermal = Thermal HUD 深海军蓝）
+        public static bool IsThermal;
+        public static string StyleName = "classic";
+
+        public static Color Bg, SideBg, ContentBg, Card, Card2, Field, Border;
+        public static Color Text, Sub, Muted, Dim;
+        public static Color Cyan, Violet, Green, Amber, Pink;
+
+        // 风格化绘制用的语义色（经典黑白模式保持原有灰阶观感）
+        public static Color CardTop, CardBottom, CardBorder, CardEdge;
+        public static Color OptionOff, OptionOn, OptionHover, Outline, OutlineHover, OptionOnBorder;
+        public static Color FieldFocus, SwitchOff, SideGlow, SideDivider, SideTop, SideBottom, HeaderLine, Ink;
+
+        static readonly int[] GrayStops = new int[] { 0, 20, 45, 90, 150, 210, 255 };
+        static readonly int[][] ThermalStops = new int[][]
+        {
+            new int[] { 3, 8, 16 },
+            new int[] { 11, 23, 39 },
+            new int[] { 27, 47, 72 },
+            new int[] { 64, 92, 125 },
+            new int[] { 126, 153, 185 },
+            new int[] { 202, 218, 237 },
+            new int[] { 250, 252, 255 }
+        };
+
+        /// <summary>把原有灰阶亮度映射到当前主题的色阶；经典模式完全保持 (v,v,v)。</summary>
+        public static Color G(int v)
+        {
+            if (v < 0) v = 0; if (v > 255) v = 255;
+            if (!IsThermal) return Color.FromArgb(v, v, v);
+            for (int i = 0; i < GrayStops.Length - 1; i++)
+            {
+                int a = GrayStops[i], b = GrayStops[i + 1];
+                if (v <= b)
+                {
+                    float t = (v - a) / (float)Math.Max(1, b - a);
+                    int[] ca = ThermalStops[i], cb = ThermalStops[i + 1];
+                    return Color.FromArgb(
+                        (int)Math.Round(ca[0] + (cb[0] - ca[0]) * t),
+                        (int)Math.Round(ca[1] + (cb[1] - ca[1]) * t),
+                        (int)Math.Round(ca[2] + (cb[2] - ca[2]) * t));
+                }
+            }
+            return Color.FromArgb(250, 252, 255);
+        }
+
+        public static Color AccentFor(string key, int fallbackIndex)
+        {
+            if (!IsThermal) return fallbackIndex == 0 ? Cyan : Violet;
+            int h = 0;
+            if (!string.IsNullOrEmpty(key))
+                for (int i = 0; i < key.Length; i++) h = (h * 31 + key[i]) & 0x7fffffff;
+            int pick = h % 3;
+            return pick == 0 ? Amber : (pick == 1 ? Cyan : Violet);
+        }
+
+        public static void ApplyStyle(string style)
+        {
+            bool thermal = string.Equals((style ?? "").Trim(), "thermal", StringComparison.OrdinalIgnoreCase);
+            IsThermal = thermal;
+            StyleName = thermal ? "thermal" : "classic";
+            if (!thermal)
+            {
+                Bg = Color.FromArgb(11, 11, 11);
+                SideBg = Color.FromArgb(13, 13, 13);
+                ContentBg = Color.FromArgb(15, 15, 15);
+                Card = Color.FromArgb(22, 22, 22);
+                Card2 = Color.FromArgb(18, 18, 18);
+                Field = Color.FromArgb(16, 16, 16);
+                Border = Color.FromArgb(43, 43, 43);
+                Text = Color.FromArgb(237, 237, 237);
+                Sub = Color.FromArgb(198, 198, 198);
+                Muted = Color.FromArgb(151, 151, 151);
+                Dim = Color.FromArgb(104, 104, 104);
+                Cyan = Color.FromArgb(167, 167, 167);
+                Violet = Color.FromArgb(146, 146, 146);
+                Green = Color.FromArgb(175, 175, 175);
+                Amber = Color.FromArgb(199, 199, 199);
+                Pink = Color.FromArgb(163, 163, 163);
+                CardTop = Color.FromArgb(26, 26, 26);
+                CardBottom = Color.FromArgb(19, 19, 19);
+                CardBorder = Color.FromArgb(43, 43, 43);
+                CardEdge = Color.FromArgb(56, 56, 56);
+                OptionOff = Color.FromArgb(18, 18, 18);
+                OptionOn = Color.FromArgb(32, 32, 32);
+                OptionHover = Color.FromArgb(31, 31, 31);
+                Outline = Color.FromArgb(50, 50, 50);
+                OutlineHover = Color.FromArgb(86, 86, 86);
+                OptionOnBorder = Color.FromArgb(93, 93, 93);
+                FieldFocus = Color.FromArgb(19, 19, 19);
+                SwitchOff = Color.FromArgb(46, 46, 46);
+                SideGlow = Color.FromArgb(99, 99, 99);
+                SideDivider = Color.FromArgb(33, 33, 33);
+                SideTop = Color.FromArgb(17, 17, 17);
+                SideBottom = Color.FromArgb(11, 11, 11);
+                HeaderLine = Color.FromArgb(36, 36, 36);
+                Ink = Color.FromArgb(14, 14, 14);
+            }
+            else
+            {
+                Bg = Color.FromArgb(6, 12, 22);
+                SideBg = Color.FromArgb(8, 16, 29);
+                ContentBg = Color.FromArgb(7, 14, 25);
+                Card = Color.FromArgb(18, 32, 51);
+                Card2 = Color.FromArgb(13, 25, 42);
+                Field = Color.FromArgb(10, 22, 38);
+                Border = Color.FromArgb(33, 54, 80);
+                Text = Color.FromArgb(244, 248, 255);
+                Sub = Color.FromArgb(201, 216, 235);
+                Muted = Color.FromArgb(143, 165, 191);
+                Dim = Color.FromArgb(92, 115, 142);
+                Cyan = Color.FromArgb(42, 214, 232);
+                Violet = Color.FromArgb(154, 107, 255);
+                Green = Color.FromArgb(68, 214, 160);
+                Amber = Color.FromArgb(255, 170, 43);
+                Pink = Color.FromArgb(240, 108, 216);
+                CardTop = Color.FromArgb(24, 41, 63);
+                CardBottom = Color.FromArgb(15, 28, 47);
+                CardBorder = Color.FromArgb(36, 58, 86);
+                CardEdge = Color.FromArgb(58, 92, 130);
+                OptionOff = Color.FromArgb(14, 27, 45);
+                OptionOn = Color.FromArgb(27, 47, 73);
+                OptionHover = Color.FromArgb(22, 39, 61);
+                Outline = Color.FromArgb(38, 62, 92);
+                OutlineHover = Color.FromArgb(78, 116, 154);
+                OptionOnBorder = Color.FromArgb(58, 112, 148);
+                FieldFocus = Color.FromArgb(14, 31, 52);
+                SwitchOff = Color.FromArgb(42, 64, 92);
+                SideGlow = Color.FromArgb(42, 120, 160);
+                SideDivider = Color.FromArgb(26, 44, 68);
+                SideTop = Color.FromArgb(10, 20, 36);
+                SideBottom = Color.FromArgb(6, 12, 22);
+                HeaderLine = Color.FromArgb(27, 45, 68);
+                Ink = Color.FromArgb(6, 16, 28);
+            }
+        }
+
+        static Theme() { ApplyStyle("classic"); }
     }
 
     public static class UiDraw
@@ -141,19 +263,19 @@ namespace PerfHud
             g.SmoothingMode = SmoothingMode.AntiAlias;
             if (accent)
             {
-                Color c1 = Mix(Theme.Cyan, Color.FromArgb(186, 186, 186), hoverT);
-                Color c2 = Mix(Theme.Violet, Color.FromArgb(163, 163, 163), hoverT);
-                if (down) { c1 = Mix(c1, Color.FromArgb(141, 141, 141), 0.5f); c2 = Mix(c2, Color.FromArgb(118, 118, 118), 0.5f); }
+                Color c1 = Mix(Theme.Cyan, Theme.G(186), hoverT);
+                Color c2 = Mix(Theme.Violet, Theme.G(163), hoverT);
+                if (down) { c1 = Mix(c1, Theme.G(141), 0.5f); c2 = Mix(c2, Theme.G(118), 0.5f); }
                 UiDraw.FillRoundGradient(g, r, 9f * scale, c1, c2, 0f);
             }
             else
             {
-                Color normal = Color.FromArgb(30, 30, 30), hot = Color.FromArgb(40, 40, 40);
-                Color fill = down ? Color.FromArgb(32, 32, 32) : Mix(normal, hot, hoverT);
+                Color normal = Theme.G(30), hot = Theme.G(40);
+                Color fill = down ? Theme.G(32) : Mix(normal, hot, hoverT);
                 UiDraw.FillRound(g, r, 9f * scale, fill);
-                UiDraw.DrawRound(g, r, 9f * scale, Mix(Theme.Border, Color.FromArgb(92, 92, 92), hoverT), Math.Max(1f, scale));
+                UiDraw.DrawRound(g, r, 9f * scale, Mix(Theme.Border, Theme.G(92), hoverT), Math.Max(1f, scale));
             }
-            Color tc = accent ? Color.FromArgb(14, 14, 14) : Theme.Text;
+            Color tc = accent ? Theme.G(14) : Theme.Text;
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center; sf.FormatFlags = StringFormatFlags.NoWrap;
@@ -183,8 +305,8 @@ namespace PerfHud
             g.Clear(Parent != null ? Parent.BackColor : Theme.ContentBg);
             if (hover)
                 UiDraw.FillRound(g, new RectangleF(1, 1, Width - 2, Height - 2), 8f * scale,
-                    close ? Color.FromArgb(66, 66, 66) : Color.FromArgb(42, 42, 42));
-            using (Pen p = new Pen(close ? (hover ? Color.FromArgb(224, 224, 224) : Theme.Muted) : Theme.Muted, 1.5f * scale))
+                    close ? Theme.G(66) : Theme.G(42));
+            using (Pen p = new Pen(close ? (hover ? Theme.G(224) : Theme.Muted) : Theme.Muted, 1.5f * scale))
             {
                 float cx = Width / 2f, cy = Height / 2f, d = 4.5f * scale;
                 if (close)
@@ -286,8 +408,16 @@ namespace PerfHud
             float s = Math.Max(selT, hoverT * 0.55f);
             if (selT > 0.01f)
             {
-                UiDraw.FillRoundGradient(g, r, 10f * scale, Color.FromArgb((int)(20 * selT + 10 * (1 - selT)), 17, 31), Color.FromArgb((int)(26 * selT + 10 * (1 - selT)), 17, 31), 0f);
-                UiDraw.DrawRound(g, r, 10f * scale, Color.FromArgb((int)(35 * selT), 93, 118), 1f);
+                if (Theme.IsThermal)
+                {
+                    UiDraw.FillRoundGradient(g, r, 10f * scale, Mix(Theme.SideBg, Theme.OptionOn, selT), Mix(Theme.SideBg, Theme.Card2, selT), 0f);
+                    UiDraw.DrawRound(g, r, 10f * scale, Mix(Theme.Border, Theme.OptionOnBorder, selT), Math.Max(1f, scale));
+                }
+                else
+                {
+                    UiDraw.FillRoundGradient(g, r, 10f * scale, Color.FromArgb((int)(20 * selT + 10 * (1 - selT)), 17, 31), Color.FromArgb((int)(26 * selT + 10 * (1 - selT)), 17, 31), 0f);
+                    UiDraw.DrawRound(g, r, 10f * scale, Color.FromArgb((int)(35 * selT), 93, 118), 1f);
+                }
                 if (selT > 0.05f)
                 {
                     using (GraphicsPath p = UiDraw.Round(r, 10f * scale)) g.SetClip(p);
@@ -298,7 +428,8 @@ namespace PerfHud
             }
             else if (hoverT > 0.01f)
             {
-                UiDraw.FillRound(g, r, 10f * scale, Color.FromArgb((int)(16 * hoverT), 26, 43));
+                if (Theme.IsThermal) UiDraw.FillRound(g, r, 10f * scale, Mix(Theme.SideBg, Theme.OptionHover, hoverT));
+                else UiDraw.FillRound(g, r, 10f * scale, Color.FromArgb((int)(16 * hoverT), 26, 43));
             }
             Color glyphCol = Mix(Theme.Dim, Mix(Theme.Sub, Theme.Cyan, selT), Math.Max(selT, hoverT));
             Color textCol = Mix(Theme.Muted, Mix(Theme.Sub, Theme.Text, selT), Math.Max(selT, hoverT));
@@ -398,9 +529,9 @@ namespace PerfHud
             g.Clear(Theme.Card);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
-            Color fill = isChecked ? Color.FromArgb(32, 32, 32) : (hover ? Color.FromArgb(31, 31, 31) : Color.FromArgb(18, 18, 18));
+            Color fill = isChecked ? Theme.OptionOn : (hover ? Theme.OptionHover : Theme.OptionOff);
             UiDraw.FillRound(g, r, 10f * scale, fill);
-            UiDraw.DrawRound(g, r, 10f * scale, isChecked ? Color.FromArgb(93, 93, 93) : (hover ? Color.FromArgb(60, 60, 60) : Theme.Border), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, r, 10f * scale, isChecked ? Theme.OptionOnBorder : (hover ? Theme.OutlineHover : Theme.Border), Math.Max(1f, scale));
             float sw = 34 * scale, sh = 18 * scale;
             float sx = Width - sw - 10 * scale, sy = (Height - sh) / 2f;
             float rightReserve = hasBindChip ? 104f * scale : 52f * scale;
@@ -422,7 +553,7 @@ namespace PerfHud
                         sf.LineAlignment = StringAlignment.Near;
                         g.DrawString(title, f, tb, new RectangleF(12 * scale, 5 * scale, tw - 12 * scale, 18 * scale), sf);
                         sf.LineAlignment = StringAlignment.Near;
-                        using (SolidBrush db = new SolidBrush(bindActive && hasBindChip ? Color.FromArgb(178, 178, 178) : Theme.Dim))
+                        using (SolidBrush db = new SolidBrush(bindActive && hasBindChip ? Theme.G(178) : Theme.Dim))
                         using (Font df = UiDraw.Font(scale, 10.2f, false))
                             g.DrawString(desc, df, db, new RectangleF(12 * scale, 23 * scale, tw - 12 * scale, 16 * scale), sf);
                     }
@@ -435,16 +566,16 @@ namespace PerfHud
                 bindRect = new RectangleF(cx, cy, cw, ch);
                 if (bindActive)
                 {
-                    UiDraw.FillRound(g, bindRect, 6f * scale, downOnBind ? Color.FromArgb(109, 109, 109) : (hoverBind ? Color.FromArgb(80, 80, 80) : Color.FromArgb(62, 62, 62)));
-                    UiDraw.DrawRound(g, bindRect, 6f * scale, Color.FromArgb(142, 142, 142), Math.Max(1f, scale));
+                    UiDraw.FillRound(g, bindRect, 6f * scale, downOnBind ? Theme.G(109) : (hoverBind ? Theme.G(80) : Theme.G(62)));
+                    UiDraw.DrawRound(g, bindRect, 6f * scale, Theme.G(142), Math.Max(1f, scale));
                 }
                 else
                 {
-                    UiDraw.FillRound(g, bindRect, 6f * scale, downOnBind ? Color.FromArgb(44, 44, 44) : (hoverBind ? Color.FromArgb(38, 38, 38) : Color.FromArgb(23, 23, 23)));
-                    UiDraw.DrawRound(g, bindRect, 6f * scale, hoverBind ? Color.FromArgb(92, 92, 92) : Color.FromArgb(50, 50, 50), Math.Max(1f, scale));
+                    UiDraw.FillRound(g, bindRect, 6f * scale, downOnBind ? Theme.G(44) : (hoverBind ? Theme.G(38) : Theme.G(23)));
+                    UiDraw.DrawRound(g, bindRect, 6f * scale, hoverBind ? Theme.G(92) : Theme.G(50), Math.Max(1f, scale));
                 }
                 using (StringFormat sf = new StringFormat())
-                using (SolidBrush b = new SolidBrush(bindActive ? Color.FromArgb(226, 226, 226) : (hoverBind ? Theme.Text : Theme.Muted)))
+                using (SolidBrush b = new SolidBrush(bindActive ? Theme.G(226) : (hoverBind ? Theme.Text : Theme.Muted)))
                 {
                     sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center; sf.FormatFlags = StringFormatFlags.NoWrap;
                     using (Font cf = UiDraw.Font(scale, 9.6f, bindActive))
@@ -455,10 +586,10 @@ namespace PerfHud
             // pill switch
             RectangleF pr = new RectangleF(sx, sy, sw, sh);
             if (isChecked) UiDraw.FillRoundGradient(g, pr, sh / 2f, Theme.Cyan, Theme.Violet, 0f);
-            else UiDraw.FillRound(g, pr, sh / 2f, Color.FromArgb(46, 46, 46));
+            else UiDraw.FillRound(g, pr, sh / 2f, Theme.SwitchOff);
             float ks = sh - 4 * scale;
             float kx = isChecked ? (sx + sw - ks - 2 * scale) : (sx + 2 * scale);
-            using (SolidBrush kb = new SolidBrush(isChecked ? Color.White : Color.FromArgb(178, 178, 178)))
+            using (SolidBrush kb = new SolidBrush(isChecked ? Color.White : Theme.G(178)))
                 g.FillEllipse(kb, kx, sy + 2 * scale, ks, ks);
         }
     }
@@ -489,10 +620,10 @@ namespace PerfHud
             RectangleF pr = new RectangleF(1, 3 * scale, Width - 2, Height - 6 * scale);
             float rad = pr.Height / 2f;
             if (isChecked) UiDraw.FillRoundGradient(g, pr, rad, Theme.Cyan, Theme.Violet, 0f);
-            else UiDraw.FillRound(g, pr, rad, hover ? Color.FromArgb(60, 60, 60) : Color.FromArgb(46, 46, 46));
+            else UiDraw.FillRound(g, pr, rad, hover ? Theme.G(60) : Theme.G(46));
             float ks = pr.Height - 4 * scale;
             float kx = isChecked ? (pr.Right - ks - 2 * scale) : (pr.X + 2 * scale);
-            using (SolidBrush kb = new SolidBrush(isChecked ? Color.White : Color.FromArgb(178, 178, 178)))
+            using (SolidBrush kb = new SolidBrush(isChecked ? Color.White : Theme.G(178)))
                 g.FillEllipse(kb, kx, pr.Y + 2 * scale, ks, ks);
         }
     }
@@ -513,9 +644,9 @@ namespace PerfHud
             g.Clear(Theme.ContentBg);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             RectangleF r = new RectangleF(1, 1, Width - 2, Height - 2);
-            UiDraw.FillRoundGradient(g, r, 14f * scale, Color.FromArgb(26, 26, 26), Color.FromArgb(19, 19, 19), 90f);
-            UiDraw.DrawRound(g, r, 14f * scale, Color.FromArgb(43, 43, 43), Math.Max(1f, scale));
-            using (Pen hi = new Pen(Color.FromArgb(56, 56, 56), Math.Max(1f, scale)))
+            UiDraw.FillRoundGradient(g, r, 14f * scale, Theme.CardTop, Theme.CardBottom, 90f);
+            UiDraw.DrawRound(g, r, 14f * scale, Theme.CardBorder, Math.Max(1f, scale));
+            using (Pen hi = new Pen(Theme.CardEdge, Math.Max(1f, scale)))
                 g.DrawLine(hi, 18 * scale, 1, Width - 18 * scale, 1);
         }
     }
@@ -534,11 +665,22 @@ namespace PerfHud
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (LinearGradientBrush bg = new LinearGradientBrush(new RectangleF(0, 4 * scale, 3.5f * scale, Height - 10 * scale), Theme.Cyan, Theme.Violet, 90f))
-                g.FillRectangle(bg, 0, 4 * scale, 3.5f * scale, Height - 10 * scale);
-            using (Font f = UiDraw.Font(scale, 15f, true))
-            using (SolidBrush b = new SolidBrush(Theme.Text))
-                g.DrawString(title, f, b, 12 * scale, 1);
+            if (Theme.IsThermal)
+            {
+                Color acc = Theme.AccentFor(title, 0);
+                UiDraw.FillRound(g, new RectangleF(0, 4 * scale, 4f * scale, Height - 10 * scale), 2f * scale, acc);
+                using (Font f = UiDraw.Font(scale, 15f, true))
+                using (SolidBrush b = new SolidBrush(acc))
+                    g.DrawString(title, f, b, 12 * scale, 1);
+            }
+            else
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(new RectangleF(0, 4 * scale, 3.5f * scale, Height - 10 * scale), Theme.Cyan, Theme.Violet, 90f))
+                    g.FillRectangle(bg, 0, 4 * scale, 3.5f * scale, Height - 10 * scale);
+                using (Font f = UiDraw.Font(scale, 15f, true))
+                using (SolidBrush b = new SolidBrush(Theme.Text))
+                    g.DrawString(title, f, b, 12 * scale, 1);
+            }
             if (!string.IsNullOrEmpty(subtitle))
             {
                 using (Font f2 = UiDraw.Font(scale, 10.5f, false))
@@ -566,8 +708,8 @@ namespace PerfHud
             Graphics g = e.Graphics;
             g.Clear(Theme.ContentBg);
             RectangleF r = new RectangleF(1, 1, Width - 2, Height - 2);
-            UiDraw.FillRound(g, r, Height / 2f, Color.FromArgb(21, 21, 21));
-            UiDraw.DrawRound(g, r, Height / 2f, Color.FromArgb(49, 49, 49), Math.Max(1f, scale));
+            UiDraw.FillRound(g, r, Height / 2f, Theme.G(21));
+            UiDraw.DrawRound(g, r, Height / 2f, Theme.G(49), Math.Max(1f, scale));
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (SolidBrush db = new SolidBrush(dot))
                 g.FillEllipse(db, 12 * scale, Height / 2f - 4 * scale, 8 * scale, 8 * scale);
@@ -663,11 +805,11 @@ namespace PerfHud
                 if (sel) UiDraw.FillRoundGradient(g, r, 8f * scale, Theme.Cyan, Theme.Violet, 0f);
                 else
                 {
-                    UiDraw.FillRound(g, r, 8f * scale, i == hover ? Color.FromArgb(35, 35, 35) : Theme.Field);
-                    UiDraw.DrawRound(g, r, 8f * scale, i == hover ? Color.FromArgb(86, 86, 86) : Theme.Border, Math.Max(1f, scale));
+                    UiDraw.FillRound(g, r, 8f * scale, i == hover ? Theme.G(35) : Theme.Field);
+                    UiDraw.DrawRound(g, r, 8f * scale, i == hover ? Theme.G(86) : Theme.Border, Math.Max(1f, scale));
                 }
                 using (StringFormat sf = new StringFormat())
-                using (SolidBrush b = new SolidBrush(sel ? Color.FromArgb(14, 14, 14) : (i == hover ? Theme.Text : Theme.Sub)))
+                using (SolidBrush b = new SolidBrush(sel ? Theme.G(14) : (i == hover ? Theme.Text : Theme.Sub)))
                 {
                     sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center; sf.FormatFlags = StringFormatFlags.NoWrap;
                     g.DrawString(options[i], sel ? UiDraw.Font(scale, 11.5f, true) : Font, b, r, sf);
@@ -786,8 +928,8 @@ namespace PerfHud
             g.SmoothingMode = SmoothingMode.AntiAlias;
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
             bool foc = Focused && Enabled;
-            UiDraw.FillRound(g, r, 8f * scale, Enabled ? Theme.Field : Color.FromArgb(19, 19, 19));
-            UiDraw.DrawRound(g, r, 8f * scale, foc ? Theme.Cyan : (hover && Enabled ? Color.FromArgb(86, 86, 86) : Color.FromArgb(50, 50, 50)),
+            UiDraw.FillRound(g, r, 8f * scale, Enabled ? Theme.Field : Theme.G(19));
+            UiDraw.DrawRound(g, r, 8f * scale, foc ? Theme.Cyan : (hover && Enabled ? Theme.G(86) : Theme.G(50)),
                 foc ? Math.Max(1.3f, scale * 1.3f) : Math.Max(1f, scale));
             string txt = editing ? (editText + "|") : (Enabled ? FormatNow() : "--");
             using (SolidBrush tb = new SolidBrush(Enabled ? (editing ? Theme.Cyan : Theme.Text) : Theme.Dim))
@@ -799,9 +941,9 @@ namespace PerfHud
             // up/down affordance
             float bx = Width - 15 * scale, by = Height / 2f;
             float tw = 4.2f * scale, th = 3.4f * scale;
-            using (SolidBrush ub = new SolidBrush(!Enabled ? Color.FromArgb(65, 65, 65) : (hoverUp ? Theme.Cyan : Theme.Muted)))
+            using (SolidBrush ub = new SolidBrush(!Enabled ? Theme.G(65) : (hoverUp ? Theme.Cyan : Theme.Muted)))
                 g.FillPolygon(ub, new PointF[] { new PointF(bx - tw, by - 4 * scale), new PointF(bx + tw, by - 4 * scale), new PointF(bx, by - 4 * scale - th) });
-            using (SolidBrush db = new SolidBrush(!Enabled ? Color.FromArgb(65, 65, 65) : (hoverDown ? Theme.Cyan : Theme.Muted)))
+            using (SolidBrush db = new SolidBrush(!Enabled ? Theme.G(65) : (hoverDown ? Theme.Cyan : Theme.Muted)))
                 g.FillPolygon(db, new PointF[] { new PointF(bx - tw, by + 4 * scale), new PointF(bx + tw, by + 4 * scale), new PointF(bx, by + 4 * scale + th) });
         }
     }
@@ -810,7 +952,7 @@ namespace PerfHud
     public class StatTile : Control
     {
         readonly float scale;
-        readonly string caption;
+        string caption;
         readonly Color accent;
         string value = "--";
         public StatTile(float scale, string caption, Color accent)
@@ -825,25 +967,50 @@ namespace PerfHud
             v = v ?? "--";
             if (v != value) { value = v; Invalidate(); }
         }
+        public void SetCaption(string c)
+        {
+            c = c ?? "";
+            if (c != caption) { caption = c; Invalidate(); }
+        }
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.Clear(Theme.Card);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
-            UiDraw.FillRoundGradient(g, r, 10f * scale, Color.FromArgb(23, 23, 23), Color.FromArgb(16, 16, 16), 90f);
-            UiDraw.DrawRound(g, r, 10f * scale, Color.FromArgb(44, 44, 44), Math.Max(1f, scale));
-            using (SolidBrush dot = new SolidBrush(accent))
-                g.FillEllipse(dot, 13 * scale, 15 * scale, 5 * scale, 5 * scale);
-            using (Font cf = UiDraw.Font(scale, 10.5f, false))
-            using (SolidBrush cb = new SolidBrush(Theme.Muted))
-                g.DrawString(caption, cf, cb, 23 * scale, 9 * scale);
-            using (StringFormat sf = new StringFormat())
-            using (SolidBrush vb = new SolidBrush(Theme.Text))
+            bool th = Theme.IsThermal;
+            UiDraw.FillRoundGradient(g, r, 10f * scale, th ? Theme.CardTop : Theme.G(23), th ? Theme.CardBottom : Theme.G(16), 90f);
+            UiDraw.DrawRound(g, r, 10f * scale, th ? Theme.CardBorder : Theme.G(44), Math.Max(1f, scale));
+            if (th)
             {
-                sf.FormatFlags = StringFormatFlags.NoWrap; sf.Trimming = StringTrimming.EllipsisCharacter;
-                sf.LineAlignment = StringAlignment.Center;
-                g.DrawString(value, Font, vb, new RectangleF(13 * scale, 34 * scale, Width - 24 * scale, Height - 38 * scale), sf);
+                // Thermal HUD：左侧彩色条 + 更醒目的大号读数
+                UiDraw.FillRound(g, new RectangleF(11 * scale, 11 * scale, 3f * scale, Height - 22 * scale), 1.5f * scale, accent);
+                using (Font cf = UiDraw.Font(scale, 10.2f, false))
+                using (SolidBrush cb = new SolidBrush(Theme.Muted))
+                    g.DrawString(caption, cf, cb, 21 * scale, 8 * scale);
+                using (Font vf = UiDraw.Mono(scale, 21f, true))
+                using (StringFormat sf = new StringFormat())
+                using (SolidBrush vb = new SolidBrush(Theme.Text))
+                {
+                    sf.FormatFlags = StringFormatFlags.NoWrap; sf.Trimming = StringTrimming.EllipsisCharacter;
+                    sf.LineAlignment = StringAlignment.Center;
+                    g.DrawString(value, vf, vb, new RectangleF(11 * scale, 27 * scale, Width - 20 * scale, Height - 33 * scale), sf);
+                }
+            }
+            else
+            {
+                using (SolidBrush dot = new SolidBrush(accent))
+                    g.FillEllipse(dot, 13 * scale, 15 * scale, 5 * scale, 5 * scale);
+                using (Font cf = UiDraw.Font(scale, 10.5f, false))
+                using (SolidBrush cb = new SolidBrush(Theme.Muted))
+                    g.DrawString(caption, cf, cb, 23 * scale, 9 * scale);
+                using (StringFormat sf = new StringFormat())
+                using (SolidBrush vb = new SolidBrush(Theme.Text))
+                {
+                    sf.FormatFlags = StringFormatFlags.NoWrap; sf.Trimming = StringTrimming.EllipsisCharacter;
+                    sf.LineAlignment = StringAlignment.Center;
+                    g.DrawString(value, Font, vb, new RectangleF(13 * scale, 34 * scale, Width - 24 * scale, Height - 38 * scale), sf);
+                }
             }
         }
     }
@@ -864,7 +1031,7 @@ namespace PerfHud
             inner.BackColor = Theme.Field;
             inner.ForeColor = Theme.Text;
             inner.Dock = DockStyle.Fill;
-            inner.Enter += delegate { foc = true; inner.BackColor = Color.FromArgb(19, 19, 19); Invalidate(); };
+            inner.Enter += delegate { foc = true; inner.BackColor = Theme.G(19); Invalidate(); };
             inner.Leave += delegate { foc = false; inner.BackColor = Theme.Field; Invalidate(); };
             Controls.Add(inner);
             Click += delegate { inner.Focus(); };
@@ -875,8 +1042,8 @@ namespace PerfHud
             g.Clear(Theme.Card);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
-            UiDraw.FillRound(g, r, 7f * scale, foc ? Color.FromArgb(19, 19, 19) : Theme.Field);
-            UiDraw.DrawRound(g, r, 7f * scale, foc ? Theme.Cyan : Color.FromArgb(50, 50, 50), foc ? Math.Max(1.2f, scale * 1.2f) : Math.Max(1f, scale));
+            UiDraw.FillRound(g, r, 7f * scale, foc ? Theme.G(19) : Theme.Field);
+            UiDraw.DrawRound(g, r, 7f * scale, foc ? Theme.Cyan : Theme.G(50), foc ? Math.Max(1.2f, scale * 1.2f) : Math.Max(1f, scale));
         }
     }
 
@@ -994,10 +1161,10 @@ namespace PerfHud
                 float w = Math.Max(2f, Width - 1f), h = Math.Max(2f, Height - 1f);
                 RectangleF r = new RectangleF(0.5f, 0.5f, w, h);
                 bool active = capturing || Focused;
-                UiDraw.FillRound(g, r, Math.Max(1f, 8f * scale), active ? Color.FromArgb(29, 29, 29) : (hover ? Color.FromArgb(24, 24, 24) : Theme.Field));
-                UiDraw.DrawRound(g, r, Math.Max(1f, 8f * scale), active ? Theme.Cyan : (hover ? Color.FromArgb(86, 86, 86) : Color.FromArgb(50, 50, 50)), active ? Math.Max(1.3f, scale * 1.3f) : Math.Max(1f, scale));
+                UiDraw.FillRound(g, r, Math.Max(1f, 8f * scale), active ? Theme.G(29) : (hover ? Theme.G(24) : Theme.Field));
+                UiDraw.DrawRound(g, r, Math.Max(1f, 8f * scale), active ? Theme.Cyan : (hover ? Theme.G(86) : Theme.G(50)), active ? Math.Max(1.3f, scale * 1.3f) : Math.Max(1f, scale));
                 string txt = capturing ? "按下组合键… (Esc 取消)" : value;
-                Color tc = capturing ? Theme.Cyan : Color.FromArgb(199, 199, 199);
+                Color tc = capturing ? Theme.Cyan : Theme.G(199);
                 float fontPx = capturing ? 11.2f : 12.2f;
                 using (Font f = capturing ? UiDraw.Font(scale, 11.2f, false) : UiDraw.Mono(scale, 12.2f, true))
                 using (SolidBrush b = new SolidBrush(tc))
@@ -1087,12 +1254,12 @@ namespace PerfHud
         static Color RowValueColor(string line)
         {
             string s = (line ?? "").TrimStart();
-            if (s.StartsWith("FPS") || s.StartsWith("1%L") || s.StartsWith("0.1%L") || s.StartsWith("FT")) return Color.FromArgb(200, 200, 200);
-            if (s.StartsWith("CPU") || s.StartsWith("CORES")) return Color.FromArgb(199, 199, 199);
-            if (s.StartsWith("GPU") || s.StartsWith("VRAM")) return Color.FromArgb(162, 162, 162);
-            if (s.StartsWith("RAM") || s.StartsWith("GAME")) return Color.FromArgb(185, 185, 185);
-            if (s.StartsWith("DISK")) return Color.FromArgb(180, 180, 180);
-            return Color.FromArgb(237, 237, 237);
+            if (s.StartsWith("FPS") || s.StartsWith("1%L") || s.StartsWith("0.1%L") || s.StartsWith("FT")) return Theme.G(200);
+            if (s.StartsWith("CPU") || s.StartsWith("CORES")) return Theme.G(199);
+            if (s.StartsWith("GPU") || s.StartsWith("VRAM")) return Theme.G(162);
+            if (s.StartsWith("RAM") || s.StartsWith("GAME")) return Theme.G(185);
+            if (s.StartsWith("DISK")) return Theme.G(180);
+            return Theme.G(237);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1102,17 +1269,17 @@ namespace PerfHud
             g.SmoothingMode = SmoothingMode.AntiAlias;
             // monitor bezel
             RectangleF bezel = new RectangleF(1, 1, Width - 2, Height - 2);
-            using (LinearGradientBrush bb = new LinearGradientBrush(bezel, Color.FromArgb(30, 30, 30), Color.FromArgb(14, 14, 14), 90f))
+            using (LinearGradientBrush bb = new LinearGradientBrush(bezel, Theme.G(30), Theme.G(14), 90f))
             using (GraphicsPath bp = UiDraw.Round(bezel, 12f * scale)) g.FillPath(bb, bp);
-            UiDraw.DrawRound(g, bezel, 12f * scale, Color.FromArgb(61, 61, 61), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, bezel, 12f * scale, Theme.G(61), Math.Max(1f, scale));
             RectangleF sr = ScreenRect();
             using (GraphicsPath sp = UiDraw.Round(sr, 5f * scale))
             {
                 g.SetClip(sp);
-                using (LinearGradientBrush bg = new LinearGradientBrush(sr, Color.FromArgb(49, 49, 49), Color.FromArgb(20, 20, 20), 60f))
+                using (LinearGradientBrush bg = new LinearGradientBrush(sr, Theme.G(49), Theme.G(20), 60f))
                     g.FillRectangle(bg, sr);
                 // stylised game frame: horizon + diagonal light shafts
-                using (SolidBrush hill = new SolidBrush(Color.FromArgb(35, 35, 35)))
+                using (SolidBrush hill = new SolidBrush(Theme.G(35)))
                 {
                     PointF[] pts = new PointF[] {
                         new PointF(sr.Left, sr.Bottom), new PointF(sr.Left, sr.Bottom - sr.Height * 0.20f),
@@ -1199,7 +1366,7 @@ namespace PerfHud
                 }
                 g.ResetClip();
             }
-            UiDraw.DrawRound(g, sr, 5f * scale, Color.FromArgb(104, 104, 104), Math.Max(1f, scale));
+            UiDraw.DrawRound(g, sr, 5f * scale, Theme.G(104), Math.Max(1f, scale));
             // simulated screen tag
             string tag = "模拟屏幕 " + virtualW + "×" + virtualH;
             using (Font tf = UiDraw.Font(scale, 9.2f, false))
@@ -1363,7 +1530,7 @@ namespace PerfHud
             lst = new ListBox();
             lst.Location = new Point(S(24), S(134));
             lst.Size = new Size(S(712), S(320));
-            lst.BackColor = Color.FromArgb(15, 15, 15);
+            lst.BackColor = Theme.G(15);
             lst.ForeColor = Theme.Sub;
             lst.BorderStyle = BorderStyle.None;
             lst.DrawMode = DrawMode.OwnerDrawFixed;
@@ -1386,7 +1553,7 @@ namespace PerfHud
         {
             base.OnPaint(e);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (Pen p = new Pen(Color.FromArgb(58, 58, 58), Math.Max(1f, scale)))
+            using (Pen p = new Pen(Theme.G(58), Math.Max(1f, scale)))
                 e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
         }
 
@@ -1478,9 +1645,9 @@ namespace PerfHud
             if (e.Index < 0 || e.Index >= lst.Items.Count) return;
             PickerItem it = (PickerItem)lst.Items[e.Index];
             bool sel = (e.State & DrawItemState.Selected) != 0;
-            using (SolidBrush bg = new SolidBrush(sel ? Color.FromArgb(49, 49, 49) : Color.FromArgb(16, 16, 16)))
+            using (SolidBrush bg = new SolidBrush(sel ? Theme.G(49) : Theme.G(16)))
                 e.Graphics.FillRectangle(bg, e.Bounds);
-            using (Pen sep = new Pen(Color.FromArgb(30, 30, 30), Math.Max(1f, scale)))
+            using (Pen sep = new Pen(Theme.G(30), Math.Max(1f, scale)))
                 e.Graphics.DrawLine(sep, e.Bounds.Left + S(8), e.Bounds.Bottom - 1, e.Bounds.Right - S(8), e.Bounds.Bottom - 1);
             using (StringFormat sf = new StringFormat())
             {
@@ -1498,7 +1665,7 @@ namespace PerfHud
                     e.Graphics.DrawString(left, lf, lb, new RectangleF(e.Bounds.X + S(10), e.Bounds.Y + S(20), e.Bounds.Width - S(140), S(18)), sf);
                 using (StringFormat rf = new StringFormat())
                 using (Font vf = UiDraw.Mono(scale, 11f, true))
-                using (SolidBrush vb = new SolidBrush(sel ? Color.FromArgb(200, 200, 200) : Theme.Muted))
+                using (SolidBrush vb = new SolidBrush(sel ? Theme.G(200) : Theme.Muted))
                 {
                     rf.Alignment = StringAlignment.Far; rf.LineAlignment = StringAlignment.Center; rf.FormatFlags = StringFormatFlags.NoWrap;
                     e.Graphics.DrawString(right, vf, vb, new RectangleF(e.Bounds.Right - S(122), e.Bounds.Y + S(14), S(114), e.Bounds.Height - S(16)), rf);
@@ -1592,7 +1759,8 @@ namespace PerfHud
         MonitorPreview monitorPreview;
         bool previewSync;
         StatTile tileRamUsed, tileRamPct, tileRamTemp, tileRamProc;
-        StatTile tileDiskTemp, tileDiskRead, tileDiskWrite, tileDiskBusy;
+        StatTile[] diskTempTiles = new StatTile[0];
+        StatTile[] gpuLiveTiles = new StatTile[0];
         int lastSensorListCount = -2;
         static readonly string[] AnchorKeys = new string[] { "TR", "TL", "BR", "BL", "CUSTOM" };
 
@@ -1654,6 +1822,7 @@ namespace PerfHud
         public PanelForm(PerfHudCore core)
         {
             this.core = core;
+            Theme.ApplyStyle(core.Cfg.UiStyle);
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) dpiScale = Math.Max(1f, g.DpiX / 96f);
             zoom = Math.Max(MinZoom, Math.Min(MaxZoomForScreen(), core.Cfg.UiZoomPct / 100f));
             scale = dpiScale * zoom;
@@ -1947,7 +2116,7 @@ namespace PerfHud
             {
                 Graphics g = e.Graphics;
                 Rectangle r = side.ClientRectangle;
-                using (LinearGradientBrush bg = new LinearGradientBrush(r, Color.FromArgb(17, 17, 17), Color.FromArgb(11, 11, 11), 90f))
+                using (LinearGradientBrush bg = new LinearGradientBrush(r, Theme.SideTop, Theme.SideBottom, 90f))
                     g.FillRectangle(bg, r);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 // subtle top glow
@@ -1956,8 +2125,8 @@ namespace PerfHud
                     gp.AddEllipse(S(-60), S(-90), S(300), S(230));
                     using (PathGradientBrush pb = new PathGradientBrush(gp))
                     {
-                        pb.CenterColor = Color.FromArgb(35, 99, 99, 99);
-                        pb.SurroundColors = new Color[] { Color.FromArgb(0, 99, 99, 99) };
+                        pb.CenterColor = Color.FromArgb(Theme.IsThermal ? 58 : 35, Theme.SideGlow);
+                        pb.SurroundColors = new Color[] { Color.FromArgb(0, Theme.SideGlow) };
                         g.FillPath(pb, gp);
                     }
                 }
@@ -1965,7 +2134,7 @@ namespace PerfHud
                 RectangleF lr = new RectangleF(S(18), S(20), S(38), S(38));
                 UiDraw.FillRoundGradient(g, lr, S(11), Theme.Cyan, Theme.Violet, 45f);
                 using (Font lf = UiDraw.Font(scale, 21f, true))
-                using (SolidBrush lb = new SolidBrush(Color.FromArgb(13, 13, 13)))
+                using (SolidBrush lb = new SolidBrush(Theme.G(13)))
                 using (StringFormat sf = new StringFormat())
                 {
                     sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
@@ -1978,12 +2147,12 @@ namespace PerfHud
                 using (SolidBrush sb = new SolidBrush(Theme.Dim))
                     g.DrawString("AI HARDWARE MONITOR", sf2, sb, S(67), S(44));
                 // divider
-                using (Pen p = new Pen(Color.FromArgb(33, 33, 33), Math.Max(1f, scale)))
+                using (Pen p = new Pen(Theme.SideDivider, Math.Max(1f, scale)))
                     g.DrawLine(p, S(16), S(72), S(SideW - 16), S(72));
                 // footer
                 using (Font ff = UiDraw.Font(scale, 9.8f, false))
-                using (SolidBrush fb = new SolidBrush(Theme.Dim))
-                    g.DrawString("v2.20  ·  HWiNFO + RTSS", ff, fb, S(20), S(H - 22));
+                using (SolidBrush fb = new SolidBrush(Theme.IsThermal ? Theme.Cyan : Theme.Dim))
+                    g.DrawString(Theme.IsThermal ? "v3.16  ·  THERMAL HUD" : "v3.16  ·  HWiNFO + RTSS", ff, fb, S(20), S(H - 22));
             };
             HookDrag(side);
             Controls.Add(side);
@@ -2034,7 +2203,7 @@ namespace PerfHud
             header.BackColor = Theme.ContentBg;
             header.Paint += delegate(object o, PaintEventArgs e)
             {
-                using (Pen p = new Pen(Color.FromArgb(36, 36, 36), Math.Max(1f, scale)))
+                using (Pen p = new Pen(Theme.HeaderLine, Math.Max(1f, scale)))
                     e.Graphics.DrawLine(p, 0, header.Height - 1, header.Width, header.Height - 1);
             };
             HookDrag(header);
@@ -2055,12 +2224,12 @@ namespace PerfHud
             btnSettings.TextAlign = ContentAlignment.MiddleCenter;
             btnSettings.Location = new Point(S(mainW - 94), S(23));
             btnSettings.Size = new Size(S(78), S(32));
-            btnSettings.BackColor = Color.FromArgb(24, 24, 24);
+            btnSettings.BackColor = Theme.G(24);
             btnSettings.ForeColor = Theme.Text;
             btnSettings.Font = UiDraw.Font(scale, 10.5f, true);
             btnSettings.Cursor = Cursors.Hand;
-            btnSettings.MouseEnter += delegate { btnSettings.BackColor = Color.FromArgb(42, 42, 42); };
-            btnSettings.MouseLeave += delegate { btnSettings.BackColor = Color.FromArgb(24, 24, 24); };
+            btnSettings.MouseEnter += delegate { btnSettings.BackColor = Theme.G(42); };
+            btnSettings.MouseLeave += delegate { btnSettings.BackColor = Theme.G(24); };
             btnSettings.Click += delegate { OpenSettingsDialog(); };
             header.Controls.Add(btnSettings);
             HookDrag(headerPill);
@@ -2345,8 +2514,8 @@ namespace PerfHud
             lblPreview = new Label();
             lblPreview.Location = new Point(S(16), S(84));
             lblPreview.Size = new Size(S(840), S(36));
-            lblPreview.BackColor = Color.FromArgb(15, 15, 15);
-            lblPreview.ForeColor = Color.FromArgb(212, 212, 212);
+            lblPreview.BackColor = Theme.G(15);
+            lblPreview.ForeColor = Theme.G(212);
             lblPreview.Font = UiDraw.Mono(scale, 10.2f, false);
             lblPreview.Padding = new Padding(S(8), S(2), S(6), S(2));
             lblPreview.Text = "启动游戏后将在这里实时预览 OSD 内容";
@@ -2381,7 +2550,7 @@ namespace PerfHud
             lblOsdColorSwatch.TextAlign = ContentAlignment.MiddleCenter;
             lblOsdColorSwatch.Font = UiDraw.Font(scale, 10f, true);
             lblOsdColorSwatch.BackColor = Theme.Cyan;
-            lblOsdColorSwatch.ForeColor = Color.FromArgb(14, 14, 14);
+            lblOsdColorSwatch.ForeColor = Theme.G(14);
             lblOsdColorSwatch.Text = "彩";
             c4.Controls.Add(lblOsdColorSwatch);
             AddButton(c4, "选色…", 430, 48, 64, 32, delegate { PickOsdColor(); }, false);
@@ -2452,6 +2621,19 @@ namespace PerfHud
             AddRowOption(c2, "gpu_vram", 444, 202, 412, 46);
             AddRowOption(c2, "gpu_mem_temp", 18, 252, 412, 46);
             AddRowOption(c2, "gpu_mem_freq", 444, 252, 412, 46);
+
+            p.AutoScroll = true;
+            int gpuRows = 4, cols = 2;
+            int gpuCount = gpuRows * cols;
+            GlassCard c3 = AddCard(p, 20, 578, 874, 62 + gpuRows * 90, "实时显卡 · 多卡", "每张显卡独立显示：温度 · 占用 · 显存；无数据自动隐藏（OSD / 报告仍使用主显卡）");
+            gpuLiveTiles = new StatTile[gpuCount];
+            for (int i = 0; i < gpuCount; i++)
+            {
+                int col = i % cols, row = i / cols;
+                StatTile t = AddTile(c3, "显卡", 18 + col * 426, 52 + row * 90, 416, 80, Theme.Green);
+                t.Visible = false;
+                gpuLiveTiles[i] = t;
+            }
         }
 
         void BuildRamPage(Panel p)
@@ -2481,18 +2663,22 @@ namespace PerfHud
 
         void BuildDiskPage(Panel p)
         {
-            GlassCard c1 = AddCard(p, 20, 14, 874, 210, "硬盘与磁盘性能", "HWiNFO 硬盘温度 + Windows PhysicalDisk 性能计数器 · 新增项默认关闭");
+            p.AutoScroll = true;
+            GlassCard c1 = AddCard(p, 20, 14, 874, 146, "硬盘与磁盘性能", "HWiNFO 硬盘温度 · 支持多块硬盘逐盘显示");
             AddRowOption(c1, "disk_temp", 18, 52, 412, 46);
-            AddRowOption(c1, "disk_read", 444, 52, 412, 46);
-            AddRowOption(c1, "disk_write", 18, 102, 412, 46);
-            AddRowOption(c1, "disk_busy", 444, 102, 412, 46);
-            AddLabel(c1, "读取 / 写入速度为所有物理磁盘合计；温度取 HWiNFO 中检测到的硬盘温度最高值。", 18, 164, 838, 22, Theme.Dim, 11f, false);
+            AddLabel(c1, "仅显示硬盘温度：OSD 的“硬盘温度”取所有硬盘中的最高值，下方实时读数按每块硬盘分别显示。", 18, 108, 838, 22, Theme.Dim, 11f, false);
 
-            GlassCard c2 = AddCard(p, 20, 240, 874, 160, "实时读数", "所有物理磁盘合计（PhysicalDisk _Total）");
-            tileDiskTemp = AddTile(c2, "硬盘温度", 18, 52, 202, 84, Theme.Amber);
-            tileDiskRead = AddTile(c2, "读取速度", 230, 52, 202, 84, Theme.Cyan);
-            tileDiskWrite = AddTile(c2, "写入速度", 442, 52, 202, 84, Theme.Violet);
-            tileDiskBusy = AddTile(c2, "磁盘占用率", 654, 52, 202, 84, Theme.Green);
+            int diskRows = 4, tileH = 84, rowStep = 94, cols = 4;
+            int diskCount = diskRows * cols;
+            GlassCard c2 = AddCard(p, 20, 170, 874, 62 + diskRows * rowStep, "实时读数 · 多硬盘温度", "每块带温度传感器的硬盘独立显示，无温度传感器的硬盘自动省略");
+            diskTempTiles = new StatTile[diskCount];
+            for (int i = 0; i < diskCount; i++)
+            {
+                int col = i % cols, row = i / cols;
+                StatTile t = AddTile(c2, "硬盘温度", 18 + col * 212, 52 + row * rowStep, 202, tileH, Theme.Amber);
+                t.Visible = false;
+                diskTempTiles[i] = t;
+            }
         }
 
         void BuildCustomPage(Panel p)
@@ -2507,7 +2693,7 @@ namespace PerfHud
             lstSensors = new ListBox();
             lstSensors.Location = new Point(S(10), S(106));
             lstSensors.Size = new Size(S(384), S(440));
-            lstSensors.BackColor = Color.FromArgb(15, 15, 15);
+            lstSensors.BackColor = Theme.G(15);
             lstSensors.ForeColor = Theme.Sub;
             lstSensors.BorderStyle = BorderStyle.None;
             lstSensors.DrawMode = DrawMode.OwnerDrawFixed;
@@ -2727,7 +2913,7 @@ namespace PerfHud
             using (Form dlg = new Form())
             {
                 float s = scale > 0 ? scale : 1f;
-                int W = (int)(520 * s), H = (int)(680 * s), M = (int)(24 * s), IW = W - 2 * M;
+                int W = (int)(520 * s), H = (int)(868 * s), M = (int)(24 * s), IW = W - 2 * M;
                 using (Font fNorm = UiDraw.Font(s, 13.5f, false))
                 using (Font fBold = UiDraw.Font(s, 13.5f, true))
                 using (Font fTitle = UiDraw.Font(s, 17f, true))
@@ -2749,12 +2935,28 @@ namespace PerfHud
                     title.Font = fTitle; title.ForeColor = Theme.Text;
                     dlg.Controls.Add(title);
                     Label sub = new Label();
-                    sub.Text = "主题风格：黑白风（黑 / 白 / 灰阶）";
+                    sub.Text = "可切换界面风格；保存后主界面会立即按新风格重建";
                     sub.Location = new Point(M, (int)(54 * s)); sub.Size = new Size(IW, (int)(24 * s));
                     sub.ForeColor = Theme.Muted; sub.Font = fNorm;
                     dlg.Controls.Add(sub);
 
-                    int y = (int)(98 * s);
+                    // v2.68: 界面风格切换（Thermal HUD / 经典黑白）
+                    Label lblStyle = new Label();
+                    lblStyle.Text = "界面风格"; lblStyle.ForeColor = Theme.Text; lblStyle.Font = fBold;
+                    lblStyle.Location = new Point(M, (int)(94 * s)); lblStyle.Size = new Size((int)(110 * s), (int)(26 * s));
+                    dlg.Controls.Add(lblStyle);
+                    ComboBox cmbStyle = new ComboBox();
+                    cmbStyle.DropDownStyle = ComboBoxStyle.DropDownList;
+                    cmbStyle.Font = fNorm;
+                    string[] styleVals = new string[] { "thermal", "classic" };
+                    string[] styleNames = new string[] { "Thermal HUD（深海军蓝 · 高亮卡片）", "经典黑白（黑 / 白 / 灰阶）" };
+                    for (int i = 0; i < styleNames.Length; i++) cmbStyle.Items.Add(styleNames[i]);
+                    cmbStyle.SelectedIndex = string.Equals(core.Cfg.UiStyle, "classic", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                    cmbStyle.Location = new Point(M + (int)(116 * s), (int)(92 * s));
+                    cmbStyle.Size = new Size(IW - (int)(116 * s), (int)(28 * s));
+                    dlg.Controls.Add(cmbStyle);
+
+                    int y = (int)(140 * s);
                     CheckBox chkAuto = new CheckBox();
                     chkAuto.Text = "开机自动启动 PerfHUD"; chkAuto.Checked = IsPerfHudAutoStart();
                     chkAuto.Location = new Point(M, y); chkAuto.Size = new Size(IW, (int)(28 * s));
@@ -2781,6 +2983,31 @@ namespace PerfHud
                     chkClose.ForeColor = Theme.Text; chkClose.Font = fNorm;
                     dlg.Controls.Add(chkClose); y += (int)(38 * s);
                     y += (int)(10 * s);
+
+                    // v3.14: HWiNFO 读取频率（SensorInterval + PerfHUD 共享内存读取周期；SnapshotPolling 固定为 0）
+                    Label lblHwPoll = new Label();
+                    lblHwPoll.Text = "HWiNFO 读取频率"; lblHwPoll.ForeColor = Theme.Text; lblHwPoll.Font = fBold;
+                    lblHwPoll.Location = new Point(M, y + (int)(4 * s)); lblHwPoll.Size = new Size((int)(130 * s), (int)(26 * s));
+                    dlg.Controls.Add(lblHwPoll);
+                    ComboBox cmbHwPoll = new ComboBox();
+                    cmbHwPoll.DropDownStyle = ComboBoxStyle.DropDownList;
+                    cmbHwPoll.Font = fNorm;
+                    int[] hwPollVals = new int[] { 1000, 500, 250 };
+                    string[] hwPollNames = new string[] { "1000 ms（1 Hz · 推荐，省 CPU）", "500 ms（2 Hz · 更灵敏）", "250 ms（4 Hz · 最跟手，占用最高）" };
+                    for (int i = 0; i < hwPollNames.Length; i++) cmbHwPoll.Items.Add(hwPollNames[i]);
+                    int hwPollSel = 0;
+                    for (int i = 0; i < hwPollVals.Length; i++) if (hwPollVals[i] == core.Cfg.HwPollMs) hwPollSel = i;
+                    cmbHwPoll.SelectedIndex = hwPollSel;
+                    cmbHwPoll.Location = new Point(M + (int)(136 * s), y);
+                    cmbHwPoll.Size = new Size(IW - (int)(136 * s), (int)(28 * s));
+                    dlg.Controls.Add(cmbHwPoll);
+                    Label lblHwPollHint = new Label();
+                    lblHwPollHint.Text = "保持 SnapshotPolling=0，只把 HWiNFO64.INI 的 SensorInterval 和 PerfHUD 读取周期同步为所选值；保存后自动重启 HWiNFO 生效。\n更灵敏只加快 OSD/实时读数，会增加 HWiNFO 的 CPU 占用；性能报告仍按 1 秒采样，不受影响。";
+                    lblHwPollHint.ForeColor = Theme.Muted; lblHwPollHint.Font = UiDraw.Font(s, 10.8f, false);
+                    lblHwPollHint.Location = new Point(M, y + (int)(31 * s)); lblHwPollHint.Size = new Size(IW, (int)(54 * s));
+                    lblHwPollHint.AutoEllipsis = false;
+                    dlg.Controls.Add(lblHwPollHint);
+                    y += (int)(88 * s);
 
                     // v2.38: 采样频率设置（监控循环轮询间隔）
                     Label lblPoll = new Label();
@@ -2838,6 +3065,30 @@ namespace PerfHud
                     dlg.Controls.Add(lblLiveRefreshHint);
                     y += (int)(58 * s);
 
+                    // v2.71: 性能报告曲线平滑（仅影响图表显示，不修改保存的原始采样）
+                    Label lblChartSmooth = new Label();
+                    lblChartSmooth.Text = "报告曲线平滑"; lblChartSmooth.ForeColor = Theme.Text; lblChartSmooth.Font = fBold;
+                    lblChartSmooth.Location = new Point(M, y + (int)(4 * s)); lblChartSmooth.Size = new Size((int)(140 * s), (int)(26 * s));
+                    dlg.Controls.Add(lblChartSmooth);
+                    ComboBox cmbChartSmooth = new ComboBox();
+                    cmbChartSmooth.DropDownStyle = ComboBoxStyle.DropDownList;
+                    cmbChartSmooth.Font = fNorm;
+                    // v2.74: FPS / 1% Low / 0.1% Low 统一平滑点数，默认关闭=原始采样
+                    int[] smoothVals = new int[] { 0, 1, 2, 3 };
+                    string[] smoothNames = new string[] { "关闭（原始采样）", "3 点平均（轻度）", "5 点平均（标准）", "7 点平均（较强）" };
+                    for (int i = 0; i < smoothNames.Length; i++) cmbChartSmooth.Items.Add(smoothNames[i]);
+                    int smoothSel = Math.Max(0, Math.Min(smoothVals.Length - 1, core.Cfg.ReportSmoothRadius));
+                    cmbChartSmooth.SelectedIndex = smoothSel;
+                    cmbChartSmooth.Location = new Point(M + (int)(146 * s), y);
+                    cmbChartSmooth.Size = new Size(IW - (int)(146 * s), (int)(28 * s));
+                    dlg.Controls.Add(cmbChartSmooth);
+                    Label lblChartSmoothHint = new Label();
+                    lblChartSmoothHint.Text = "FPS / 1% Low / 0.1% Low 统一使用每秒采样与同一平滑点数；默认关闭=原始采样。";
+                    lblChartSmoothHint.ForeColor = Theme.Muted; lblChartSmoothHint.Font = UiDraw.Font(s, 11f, false);
+                    lblChartSmoothHint.Location = new Point(M, y + (int)(31 * s)); lblChartSmoothHint.Size = new Size(IW, (int)(22 * s));
+                    dlg.Controls.Add(lblChartSmoothHint);
+                    y += (int)(60 * s);
+
                     Label lblWin = new Label();
                     lblWin.Text = "实时统计窗口（秒 / 仅影响实时读数，最终报告仍按全场统计）";
                     lblWin.ForeColor = Theme.Text; lblWin.Font = fBold;
@@ -2870,16 +3121,16 @@ namespace PerfHud
                     Button btnCfg = new Button();
                     btnCfg.Text = "打开配置目录"; btnCfg.Font = fNorm;
                     btnCfg.Location = new Point(M, y); btnCfg.Size = new Size(IW / 2 - (int)(8 * s), (int)(34 * s));
-                    btnCfg.FlatStyle = FlatStyle.Flat; btnCfg.FlatAppearance.BorderColor = Color.FromArgb(60, 60, 60);
-                    btnCfg.BackColor = Color.FromArgb(26, 26, 26); btnCfg.ForeColor = Theme.Sub;
+                    btnCfg.FlatStyle = FlatStyle.Flat; btnCfg.FlatAppearance.BorderColor = Theme.G(60);
+                    btnCfg.BackColor = Theme.G(26); btnCfg.ForeColor = Theme.Sub;
                     btnCfg.Click += delegate { core.OpenFolder(AppDomain.CurrentDomain.BaseDirectory); };
                     dlg.Controls.Add(btnCfg);
                     Button btnAbout = new Button();
                     btnAbout.Text = "关于 PerfHUD"; btnAbout.Font = fNorm;
                     btnAbout.Location = new Point(M + IW / 2 + (int)(8 * s), y); btnAbout.Size = new Size(IW / 2 - (int)(8 * s), (int)(34 * s));
-                    btnAbout.FlatStyle = FlatStyle.Flat; btnAbout.FlatAppearance.BorderColor = Color.FromArgb(60, 60, 60);
-                    btnAbout.BackColor = Color.FromArgb(26, 26, 26); btnAbout.ForeColor = Theme.Sub;
-                    btnAbout.Click += delegate { MessageBox.Show(dlg, "PerfHUD v2.65\n游戏性能监控 / OSD / 性能报告\nHWiNFO 共享内存 + RTSS 文本 OSD\n当前主题：黑白风", "关于 PerfHUD", MessageBoxButtons.OK, MessageBoxIcon.Information); };
+                    btnAbout.FlatStyle = FlatStyle.Flat; btnAbout.FlatAppearance.BorderColor = Theme.G(60);
+                    btnAbout.BackColor = Theme.G(26); btnAbout.ForeColor = Theme.Sub;
+                    btnAbout.Click += delegate { MessageBox.Show(dlg, "PerfHUD v3.16\n游戏性能监控 / OSD / 性能报告\nHWiNFO 共享内存 + RTSS 文本 OSD\n当前主题：" + (Theme.IsThermal ? "Thermal HUD" : "经典黑白"), "关于 PerfHUD", MessageBoxButtons.OK, MessageBoxIcon.Information); };
                     dlg.Controls.Add(btnAbout);
 
                     int by = H - M - (int)(36 * s);
@@ -2887,29 +3138,41 @@ namespace PerfHud
                     Button ok = new Button();
                     ok.Text = "保存设置"; ok.Font = fBold; ok.DialogResult = DialogResult.OK;
                     ok.Location = new Point(W - M - bwCancel - gap - bwOk, by); ok.Size = new Size(bwOk, bh);
-                    ok.FlatStyle = FlatStyle.Flat; ok.FlatAppearance.BorderColor = Color.FromArgb(210, 210, 210);
-                    ok.BackColor = Color.FromArgb(210, 210, 210); ok.ForeColor = Color.FromArgb(12, 12, 12);
+                    ok.FlatStyle = FlatStyle.Flat; ok.FlatAppearance.BorderColor = Theme.G(210);
+                    ok.BackColor = Theme.G(210); ok.ForeColor = Theme.G(12);
                     Button cancel = new Button();
                     cancel.Text = "取消"; cancel.Font = fNorm; cancel.DialogResult = DialogResult.Cancel;
                     cancel.Location = new Point(W - M - bwCancel, by); cancel.Size = new Size(bwCancel, bh);
-                    cancel.FlatStyle = FlatStyle.Flat; cancel.FlatAppearance.BorderColor = Color.FromArgb(60, 60, 60);
-                    cancel.BackColor = Color.FromArgb(26, 26, 26); cancel.ForeColor = Theme.Sub;
+                    cancel.FlatStyle = FlatStyle.Flat; cancel.FlatAppearance.BorderColor = Theme.G(60);
+                    cancel.BackColor = Theme.G(26); cancel.ForeColor = Theme.Sub;
                     dlg.Controls.Add(ok); dlg.Controls.Add(cancel);
                     dlg.AcceptButton = ok; dlg.CancelButton = cancel;
                     if (dlg.ShowDialog(FindForm()) != DialogResult.OK) return;
 
+                    string oldStyle = string.Equals(core.Cfg.UiStyle, "classic", StringComparison.OrdinalIgnoreCase) ? "classic" : "thermal";
                     SetPerfHudAutoStart(chkAuto.Checked);
                     core.Cfg.PreciseReadings = chkPrecise.Checked;
+                    core.Cfg.HwPollMs = hwPollVals[Math.Max(0, cmbHwPoll.SelectedIndex)];
                     core.Cfg.AutoStartHWiNFO = chkHw.Checked;
                     core.Cfg.AutoStartRtss = chkRt.Checked;
                     core.Cfg.CloseToTray = chkClose.Checked;
+                    core.Cfg.UiStyle = styleVals[Math.Max(0, cmbStyle.SelectedIndex)];
                     core.Cfg.PollMs = pollVals[Math.Max(0, cmbPoll.SelectedIndex)];
                     core.Cfg.LiveRefreshMs = refreshVals[Math.Max(0, cmbLiveRefresh.SelectedIndex)];
+                    core.Cfg.ReportSmoothRadius = smoothVals[Math.Max(0, cmbChartSmooth.SelectedIndex)];
                     core.Cfg.LiveAvgWindowMs = (int)winNuds[0].Value * 1000;
                     core.Cfg.LiveLow1WindowMs = (int)winNuds[1].Value * 1000;
                     core.Cfg.LiveLow01WindowMs = (int)winNuds[2].Value * 1000;
                     try { core.SaveConfig(); } catch { }
                     try { core.ApplyConfigFromPanel(); } catch { }
+                    if (reportView != null) reportView.Invalidate();
+                    if (!string.Equals(oldStyle, core.Cfg.UiStyle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 风格变化：应用新主题并重建主窗口（设置对话框在 using 结束时自动释放）
+                        Theme.ApplyStyle(core.Cfg.UiStyle);
+                        BeginInvoke(new Action(delegate { try { core.ReopenPanel(); } catch { } }));
+                        return;
+                    }
                     RefreshStatus();
                     Invalidate();
                 }
@@ -2946,7 +3209,7 @@ namespace PerfHud
             Panel cleanHeader = new Panel();
             cleanHeader.Location = new Point(S(16), S(128));
             cleanHeader.Size = new Size(S(842), S(24));
-            cleanHeader.BackColor = Color.FromArgb(30, 30, 30);
+            cleanHeader.BackColor = Theme.G(30);
             c1.Controls.Add(cleanHeader);
             string[] cleanCols = new string[] { "进程", "PID", "内存 MB", "状态 / 记忆", "窗口标题 / 路径提示" };
             int[] cleanColX = new int[] { 12, 162, 224, 306, 428 };
@@ -2973,7 +3236,7 @@ namespace PerfHud
             lvClean.HideSelection = false;
             lvClean.MultiSelect = true;
             lvClean.HeaderStyle = ColumnHeaderStyle.None;
-            lvClean.BackColor = Color.FromArgb(14, 14, 14);
+            lvClean.BackColor = Theme.G(14);
             lvClean.ForeColor = Theme.Text;
             lvClean.BorderStyle = BorderStyle.FixedSingle;
             lvClean.Font = UiDraw.Font(scale, 10.5f, false);
@@ -2996,7 +3259,7 @@ namespace PerfHud
             txtCleanLog.Multiline = true;
             txtCleanLog.ReadOnly = true;
             txtCleanLog.ScrollBars = ScrollBars.Vertical;
-            txtCleanLog.BackColor = Color.FromArgb(13, 13, 13);
+            txtCleanLog.BackColor = Theme.G(13);
             txtCleanLog.ForeColor = Theme.Muted;
             txtCleanLog.BorderStyle = BorderStyle.FixedSingle;
             txtCleanLog.Font = UiDraw.Font(scale, 10.5f, false);
@@ -3272,7 +3535,7 @@ namespace PerfHud
             if (e.Index < 0 || e.Index >= lstSensors.Items.Count) return;
             SensorListItem it = (SensorListItem)lstSensors.Items[e.Index];
             bool sel = (e.State & DrawItemState.Selected) != 0;
-            using (SolidBrush bg = new SolidBrush(sel ? Color.FromArgb(53, 53, 53) : Color.FromArgb(15, 15, 15)))
+            using (SolidBrush bg = new SolidBrush(sel ? Theme.G(53) : Theme.G(15)))
                 e.Graphics.FillRectangle(bg, e.Bounds);
             string txt = it.ToString();
             using (SolidBrush tb = new SolidBrush(sel ? Theme.Text : Theme.Sub))
@@ -3882,7 +4145,7 @@ namespace PerfHud
             else
             {
                 lblOsdColorSwatch.BackColor = Theme.Cyan;
-                lblOsdColorSwatch.ForeColor = Color.FromArgb(14, 14, 14);
+                lblOsdColorSwatch.ForeColor = Theme.G(14);
                 lblOsdColorSwatch.Text = "彩";
             }
             if (btnOsdColorReset != null) btnOsdColorReset.Text = valid != null ? "分组配色" : "分组配色";
@@ -3972,7 +4235,7 @@ namespace PerfHud
             using (ColorDialog dlg = new ColorDialog())
             {
                 dlg.FullOpen = true;
-                dlg.Color = ParseHexColor(core.Cfg.OsdValueColor, Color.FromArgb(237, 237, 237));
+                dlg.Color = ParseHexColor(core.Cfg.OsdValueColor, Theme.G(237));
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
                     core.Cfg.OsdValueColor = dlg.Color.R.ToString("X2") + dlg.Color.G.ToString("X2") + dlg.Color.B.ToString("X2");
@@ -3989,7 +4252,7 @@ namespace PerfHud
             bool custom = cboAnchor.SelectedIndex == 4;
             numPosX.Enabled = custom;
             numPosY.Enabled = custom;
-            if (lblDragHint != null) lblDragHint.ForeColor = custom ? Color.FromArgb(159, 159, 159) : Theme.Dim;
+            if (lblDragHint != null) lblDragHint.ForeColor = custom ? Theme.G(159) : Theme.Dim;
         }
 
         void UpdateShotInfo()
@@ -4184,12 +4447,10 @@ namespace PerfHud
                     tileRamPct.SetValue(!double.IsNaN(sn.RamPct) ? sn.RamPct.ToString("F0", CultureInfo.InvariantCulture) + " %" : "--");
                     tileRamTemp.SetValue(!double.IsNaN(sn.RamTemp) && sn.RamTemp > 0 ? sn.RamTemp.ToString("F1", CultureInfo.InvariantCulture) + " °C" : "-- °C");
                     tileRamProc.SetValue(lv != null && !double.IsNaN(lv.ProcMemMb) && lv.ProcMemMb > 0 ? (lv.ProcMemMb / 1024.0).ToString("F1", CultureInfo.InvariantCulture) + " GB" : "-- GB");
-                    tileDiskTemp.SetValue(!double.IsNaN(sn.DiskTemp) && sn.DiskTemp > 0 ? sn.DiskTemp.ToString("F1", CultureInfo.InvariantCulture) + " °C" : "-- °C");
-                    tileDiskRead.SetValue(RateStr(sn.DiskReadKBps));
-                    tileDiskWrite.SetValue(RateStr(sn.DiskWriteKBps));
-                    tileDiskBusy.SetValue(!double.IsNaN(sn.DiskBusy) ? sn.DiskBusy.ToString("F0", CultureInfo.InvariantCulture) + " %" : "--");
+                    UpdateDeviceLiveTiles(sn);
                 }
             }
+            if ((currentPage == "disk" || currentPage == "gpu") && core.CurrentSnapshot != null) UpdateDeviceLiveTiles(core.CurrentSnapshot);
             if (lblShotDetails != null && currentPage == "shot") UpdateShotInfo();
             if (lblLastShot != null)
             {
@@ -4206,6 +4467,69 @@ namespace PerfHud
                 int rc = cs != null ? cs.ReadingCount : 0;
                 if (rc != lastSensorListCount) RefreshSensorList();
                 UpdateCustomPreviews();
+            }
+        }
+
+        void UpdateDeviceLiveTiles(Snapshot sn)
+        {
+            if (sn == null) return;
+            if (diskTempTiles != null && diskTempTiles.Length > 0)
+            {
+                int n = sn.Disks != null ? sn.Disks.Count : 0;
+                for (int i = 0; i < diskTempTiles.Length; i++)
+                {
+                    StatTile tile = diskTempTiles[i];
+                    if (tile == null) continue;
+                    if (n == 0)
+                    {
+                        if (i == 0)
+                        {
+                            tile.SetCaption("硬盘温度");
+                            tile.SetValue("-- °C");
+                            tile.Visible = true;
+                        }
+                        else tile.Visible = false;
+                        continue;
+                    }
+                    if (i >= n) { tile.Visible = false; continue; }
+                    DiskDeviceReading d = sn.Disks[i];
+                    tile.SetCaption(d.ShortName);
+                    tile.SetValue(!double.IsNaN(d.Temp) && d.Temp > 0 ? d.Temp.ToString("F1", CultureInfo.InvariantCulture) + " °C" : "-- °C");
+                    tile.Visible = true;
+                }
+            }
+            if (gpuLiveTiles != null && gpuLiveTiles.Length > 0)
+            {
+                int n = sn.Gpus != null ? sn.Gpus.Count : 0;
+                for (int i = 0; i < gpuLiveTiles.Length; i++)
+                {
+                    StatTile tile = gpuLiveTiles[i];
+                    if (tile == null) continue;
+                    if (n == 0)
+                    {
+                        if (i == 0)
+                        {
+                            tile.SetCaption("未检测到显卡传感器");
+                            tile.SetValue("--");
+                            tile.Visible = true;
+                        }
+                        else tile.Visible = false;
+                        continue;
+                    }
+                    if (i >= n) { tile.Visible = false; continue; }
+                    GpuDeviceReading gd = sn.Gpus[i];
+                    string temp = (!double.IsNaN(gd.Temp) && gd.Temp > 0) ? gd.Temp.ToString("F0", CultureInfo.InvariantCulture) + "°C" : "--";
+                    double load = !double.IsNaN(gd.Load) ? gd.Load : gd.D3DLoad;
+                    string loadText = !double.IsNaN(load) ? load.ToString("F0", CultureInfo.InvariantCulture) + "%" : "--";
+                    string vram = "--";
+                    if (!double.IsNaN(gd.VramUsedMb) && !double.IsNaN(gd.VramTotalMb) && gd.VramTotalMb > 0)
+                        vram = (gd.VramUsedMb / 1024.0).ToString("F1", CultureInfo.InvariantCulture) + "/" + (gd.VramTotalMb / 1024.0).ToString("F1", CultureInfo.InvariantCulture) + "G";
+                    else if (!double.IsNaN(gd.VramUsedMb))
+                        vram = (gd.VramUsedMb / 1024.0).ToString("F1", CultureInfo.InvariantCulture) + "G";
+                    tile.SetCaption(gd.Name);
+                    tile.SetValue(temp + " · " + loadText + " · " + vram);
+                    tile.Visible = true;
+                }
             }
         }
 
@@ -4254,3 +4578,18 @@ namespace PerfHud
         }
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -121,16 +121,20 @@ namespace PerfHud
         public bool ReportShowLow01 = true;      // overlay 0.1% Low reference line on FPS chart
         public int ReportMaxCount = 150;         // v2.22: report library slots (最多保留多少场对局报告)
         public int ReportRetentionDays = 90;     // v2.22: 保存时间（天），默认 3 个月
+        public int ReportSmoothRadius = 0;       // v2.74: 报告 FPS / 1% Low / 0.1% Low 统一显示平滑半径（0=原始，1=3点，2=5点，3=7点）
+        public bool LiveReportDraw = false;      // v3.04: 对局中边采样边绘图（默认关闭 = 结束后统一绘制，降低对局开销）
         public Dictionary<string, bool> GameChartCapture = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase); // v2.22: 游戏 exe → 是否采集图像数据（缺省 = true）
         public const string DefaultHWiNFOExe = @"C:\Program Files\HWiNFO64\HWiNFO64.exe";
         public string HWiNFOExe = DefaultHWiNFOExe;
         public bool AutoStartHWiNFO = true;      // auto-launch HWiNFO (sensors-only, minimized to tray) when PerfHUD starts / HW is closed
         public bool PreciseReadings = true;      // v2.55: 精确读数（HWiNFO 共享内存）；关闭时结束 HWiNFO 并回退 LHM
+        public int HwPollMs = 1000;              // v3.14: HWiNFO SensorInterval + 共享内存读取周期（1000=1Hz 省 CPU；500=2Hz；250=4Hz 更跟手）
         public bool AutoStartRtss = true;
         public string RtssExe = @"C:\Program Files (x86)\RivaTuner Statistics Server\RTSS.exe";
         public int OsdRefreshMs = 100;
         public int PollMs = 100;
         public int UiZoomPct = 100;              // control panel zoom, percent of base layout (drag window edges to change)
+        public string UiStyle = "thermal";       // v2.68: "thermal" = Thermal HUD 深海军蓝 / "classic" = 经典黑白
         public bool CloseToTray = true;          // v2.59: 点右上角 X 时隐藏到托盘（false = 直接退出 PerfHUD）
         public bool FirstRunShown = false;       // v2.59: 首次启动是否已自动显示主页面
         public int LiveRefreshMs = 500;          // v2.63: FPS/AVG/1% Low 实时刷新间隔（ms）
@@ -166,6 +170,8 @@ namespace PerfHud
                     {
                         // v2.55: 旧配置没有该字段（JavaScriptSerializer 会给 bool 默认 false），迁移默认开启精确读数
                         if (rawConfig.IndexOf("\"PreciseReadings\"", StringComparison.Ordinal) < 0) c.PreciseReadings = true;
+                        if (rawConfig.IndexOf("\"HwPollMs\"", StringComparison.Ordinal) < 0) c.HwPollMs = 1000;
+                        if (c.HwPollMs != 250 && c.HwPollMs != 500 && c.HwPollMs != 1000) c.HwPollMs = 1000;
                         if (rawConfig.IndexOf("\"CloseToTray\"", StringComparison.Ordinal) < 0) c.CloseToTray = true;
                         if (c.LiveRefreshMs < 250 || c.LiveRefreshMs > 2000) c.LiveRefreshMs = 500;
                         if (c.LiveAvgWindowMs < 1000 || c.LiveAvgWindowMs > 15000) c.LiveAvgWindowMs = 3000;
@@ -178,8 +184,13 @@ namespace PerfHud
                         if (c.CompactGpuLabel == null) c.CompactGpuLabel = "";
                         if (c.CompactBreakBefore == null) c.CompactBreakBefore = new string[] { "gpu_vram_pct" };
                         if (c.UiZoomPct < 75 || c.UiZoomPct > 220) c.UiZoomPct = 100;
+                        if (rawConfig.IndexOf("\"UiStyle\"", StringComparison.Ordinal) < 0) c.UiStyle = "thermal";
+                        if (!string.Equals(c.UiStyle, "thermal", StringComparison.OrdinalIgnoreCase) && !string.Equals(c.UiStyle, "classic", StringComparison.OrdinalIgnoreCase)) c.UiStyle = "thermal";
+                        c.UiStyle = string.Equals(c.UiStyle, "classic", StringComparison.OrdinalIgnoreCase) ? "classic" : "thermal";
                         if (c.ReportMaxCount < 10 || c.ReportMaxCount > 1000) c.ReportMaxCount = 150;
                         if (c.ReportRetentionDays < 1 || c.ReportRetentionDays > 3650) c.ReportRetentionDays = 90;
+                        if (c.ReportSmoothRadius < 0) c.ReportSmoothRadius = 0;
+                        if (c.ReportSmoothRadius > 3) c.ReportSmoothRadius = 3;
                         if (c.PollMs < 16 || c.PollMs > 1000) c.PollMs = 100;
                         Dictionary<string, bool> gcc = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
                         if (c.GameChartCapture != null)
@@ -216,7 +227,20 @@ namespace PerfHud
                     }
                 }
             }
-            catch { }
+            catch
+            {
+                // v2.79: 配置解析失败时绝不直接覆盖原文件：先备份损坏配置，再写入默认配置。
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        string bak = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".bak";
+                        File.Copy(path, bak, true);
+                        File.Delete(path);
+                    }
+                }
+                catch { }
+            }
             Config d = new Config();
             d.Save(path);
             return d;
@@ -224,12 +248,23 @@ namespace PerfHud
 
         public void Save(string path)
         {
+            string tmp = path + ".tmp";
             try
             {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 JavaScriptSerializer ser = new JavaScriptSerializer();
-                File.WriteAllText(path, ser.Serialize(this), new UTF8Encoding(false));
+                string json = ser.Serialize(this);
+                // 写前校验，避免写出损坏 JSON
+                ser.DeserializeObject(json);
+                File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                if (File.Exists(path)) File.Replace(tmp, path, null);
+                else File.Move(tmp, path);
             }
-            catch { }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
         }
     }
 
@@ -283,10 +318,7 @@ namespace PerfHud
             new RowDef("ram_temp", "ram", "内存温度 (°C)", "内存 SPD / DIMM 温度（需 HWiNFO）", "RAM T"),
             new RowDef("proc", "ram", "游戏进程内存", "当前游戏进程 Working Set", "GAME"),
 
-            new RowDef("disk_temp", "disk", "硬盘温度 (°C)", "HWiNFO 硬盘温度（多盘取最高）", "DISK T"),
-            new RowDef("disk_read", "disk", "磁盘读取速度", "PhysicalDisk 总读取速度", "DISK R"),
-            new RowDef("disk_write", "disk", "磁盘写入速度", "PhysicalDisk 总写入速度", "DISK W"),
-            new RowDef("disk_busy", "disk", "磁盘占用率 (%)", "PhysicalDisk 活动时间百分比", "DISK %"),
+            new RowDef("disk_temp", "disk", "硬盘温度 (°C)", "HWiNFO 硬盘温度（多盘逐盘显示，OSD 取最高）", "DISK T"),
 
             new RowDef("extras", "custom", "旧版额外传感器", "config.json 中 ExtraSensors 关键字匹配行", "EXTRA"),
             new RowDef("graph", "basic", "帧时间曲线", "文本火花线，显示最近帧时间波动", "FT")
@@ -487,6 +519,8 @@ namespace PerfHud
         public static void Normalize(Config c)
         {
             if (c == null) return;
+            // v3.12: disk page now only exposes HDD temperature; retired disk read/write/busy rows stay off.
+            c.ShowDiskReadItem = false; c.ShowDiskWriteItem = false; c.ShowDiskBusyItem = false;
             if (c.RowAliases == null) c.RowAliases = new Dictionary<string, string>();
             if (c.OsdMonitor == null) c.OsdMonitor = "";
             if (string.IsNullOrEmpty(c.HotkeyShotOsd)) c.HotkeyShotOsd = "End";
@@ -546,12 +580,33 @@ namespace PerfHud
         }
     }
 
-    /// <summary>Reads RTSS Global profile OSD anchor (PositionX/PositionY): screen = P + (PositionX, PositionY+1).</summary>
+    /// <summary>Reads RTSS profile OSD settings (anchor offset, ZoomRatio, font) so PerfHUD's overlay can
+    /// match RTSS's real on-screen text metrics on any machine (different font size / zoom / DPI).</summary>
     public static class RtssProfile
     {
         static int offX = 1, offY = 239;
         static DateTime last = DateTime.MinValue;
         static string cachedPath;
+
+        public class OsdStyle
+        {
+            public int PosX = 1;
+            public int PosY = 238;
+            public int ZoomRatio = 1;
+            public string Face = "Unispace";
+            public int FontHeight = -9;
+            public int FontWeight = 400;
+            public bool HasFont;
+            public string GameProfile = "";
+        }
+
+        static string styleGame = null;
+        static DateTime styleStamp = DateTime.MinValue;
+        static OsdStyle styleCache;
+        static string metricKey = null;
+        static DateTime metricStamp = DateTime.MinValue;
+        static float metricCw = 6f, metricLh = 10.4f;
+        static string metricDesc = "";
 
         public static string FindProfilePath()
         {
@@ -578,6 +633,126 @@ namespace PerfHud
                 @"C:\Program Files\RivaTuner Statistics Server\Profiles\Global" };
             for (int i = 0; i < guesses.Length; i++) if (File.Exists(guesses[i])) { cachedPath = guesses[i]; return cachedPath; }
             return null;
+        }
+
+        static void ParseProfile(string path, OsdStyle st, bool overrideFont)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            string sec = "";
+            foreach (string raw in File.ReadAllLines(path))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith(";")) continue;
+                if (line.StartsWith("[") && line.EndsWith("]"))
+                {
+                    sec = line.Substring(1, line.Length - 2).Trim();
+                    continue;
+                }
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string k = line.Substring(0, eq).Trim();
+                string v = line.Substring(eq + 1).Trim();
+                int n;
+                if (string.Equals(sec, "OSD", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (int.TryParse(v, out n))
+                    {
+                        if (string.Equals(k, "PositionX", StringComparison.OrdinalIgnoreCase)) st.PosX = n;
+                        else if (string.Equals(k, "PositionY", StringComparison.OrdinalIgnoreCase)) st.PosY = n;
+                        else if (string.Equals(k, "ZoomRatio", StringComparison.OrdinalIgnoreCase) && n > 0) st.ZoomRatio = n;
+                    }
+                }
+                else if (string.Equals(sec, "Font", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.Equals(k, "Face", StringComparison.OrdinalIgnoreCase) && v.Length > 0) { st.Face = v; st.HasFont = true; }
+                    else if (string.Equals(k, "Height", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out n) && n != 0) { st.FontHeight = n; st.HasFont = true; }
+                    else if (string.Equals(k, "Weight", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out n) && n > 0) { st.FontWeight = n; st.HasFont = true; }
+                }
+            }
+        }
+
+        static OsdStyle LoadStyle(string gameName)
+        {
+            OsdStyle st = new OsdStyle();
+            string global = FindProfilePath();
+            if (global != null)
+            {
+                ParseProfile(global, st, true);
+                string game = "";
+                try { game = string.IsNullOrEmpty(gameName) ? "" : Path.GetFileName(gameName.Trim()); } catch { game = ""; }
+                if (game.Length > 0)
+                {
+                    string gp = Path.Combine(Path.GetDirectoryName(global), game + ".cfg");
+                    if (File.Exists(gp)) { ParseProfile(gp, st, false); st.GameProfile = gp; }
+                }
+            }
+            return st;
+        }
+
+        static OsdStyle GetStyle(string gameName)
+        {
+            string g = gameName ?? "";
+            if (styleCache != null && styleGame == g && (DateTime.Now - styleStamp).TotalMilliseconds < 2000) return styleCache;
+            styleCache = LoadStyle(g);
+            styleGame = g;
+            styleStamp = DateTime.Now;
+            return styleCache;
+        }
+
+        static bool MeasureBaseFont(OsdStyle st, out float baseCw, out float baseLh, out string fontDesc)
+        {
+            baseCw = 6.0f; baseLh = 10.4f; fontDesc = "fallback";
+            float px = Math.Abs(st.FontHeight);
+            if (px < 4f) px = 9f;
+            if (px > 400f) px = 400f;
+            string face = string.IsNullOrEmpty(st.Face) ? "Unispace" : st.Face.Trim();
+            string[] tries = new string[] { face, "Unispace", "Consolas" };
+            for (int ti = 0; ti < tries.Length; ti++)
+            {
+                try
+                {
+                    using (FontFamily fam = new FontFamily(tries[ti]))
+                    using (Font font = new Font(fam, px, st.FontWeight >= 600 ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Bitmap bmp = new Bitmap(8, 8))
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    {
+                        float w = g.MeasureString("0000000000", font, 10000, StringFormat.GenericTypographic).Width / 10f;
+                        float lh = font.GetHeight(g);
+                        if (w > 0.5f && lh > 1f)
+                        {
+                            baseCw = w; baseLh = lh;
+                            fontDesc = tries[ti] + " " + px.ToString("0.#", CultureInfo.InvariantCulture) + "px" + (st.FontWeight >= 600 ? " bold" : "");
+                            return true;
+                        }
+                    }
+                }
+                catch { }
+            }
+            fontDesc = face + " (not found, fallback)";
+            return false;
+        }
+
+        /// <summary>RTSS OSD cell size in the game's render pixels: base font metrics x profile ZoomRatio x PerfHUD &lt;S=pct&gt; scale.</summary>
+        public static void GetCellMetrics(string gameName, int pct, out float cw, out float lh, out string desc)
+        {
+            if (pct < 50) pct = 50;
+            if (pct > 600) pct = 600;
+            string key = (gameName ?? "") + "|" + pct.ToString(CultureInfo.InvariantCulture);
+            if (metricKey == key && (DateTime.Now - metricStamp).TotalMilliseconds < 2000 && metricDesc.Length > 0)
+            {
+                cw = metricCw; lh = metricLh; desc = metricDesc; return;
+            }
+            OsdStyle st = GetStyle(gameName);
+            float bcw, blh; string fd;
+            MeasureBaseFont(st, out bcw, out blh, out fd);
+            float zoom = st.ZoomRatio;
+            if (zoom < 0.25f) zoom = 0.25f;
+            if (zoom > 8f) zoom = 8f;
+            float s = zoom * pct / 100f;
+            metricCw = bcw * s; metricLh = blh * s;
+            metricDesc = fd + " zoom=" + zoom.ToString("0.##", CultureInfo.InvariantCulture) + " scale=" + pct + "% cw=" + metricCw.ToString("0.0#", CultureInfo.InvariantCulture) + " lh=" + metricLh.ToString("0.0#", CultureInfo.InvariantCulture);
+            metricKey = key; metricStamp = DateTime.Now;
+            cw = metricCw; lh = metricLh; desc = metricDesc;
         }
 
         public static void GetOsdOffset(out int x, out int y)
@@ -948,12 +1123,12 @@ namespace PerfHud
 
             // RTSS sticky layer: anchors the whole OSD block to a screen corner regardless of
             // game resolution / window mode / RTSS profile anchor. Verified against RTSS 7.3.7 (SM v2.21):
-            // "<P0><L0>+" = top-left, "<P2><L1>+" = top-right, "<P6><L2>+" = bottom-left, "<P8><L3>+" = bottom-right.
+            // "<P0><L0>" = top-left, "<P2><L1>" = top-right, "<P6><L2>" = bottom-left, "<P8><L3>" = bottom-right.
             string anchor = (cfg.Anchor ?? "TR").ToUpperInvariant();
             string prefix;
-            if (anchor == "TL") prefix = "<P0><L0>+";
-            else if (anchor == "BL") prefix = "<P6><L2>+";
-            else if (anchor == "BR") prefix = "<P8><L3>+";
+            if (anchor == "TL") prefix = "<P0><L0>";
+            else if (anchor == "BL") prefix = "<P6><L2>";
+            else if (anchor == "BR") prefix = "<P8><L3>";
             else if (anchor == "CUSTOM")
             {
                 // RTSS <P=x,y> is an offset from RTSS Global profile OSD anchor: screen = P + (PositionX, PositionY+1).
@@ -963,7 +1138,7 @@ namespace PerfHud
                 int py = Math.Max(0, cfg.PosY - oy);
                 prefix = "<P=" + px.ToString(CultureInfo.InvariantCulture) + "," + py.ToString(CultureInfo.InvariantCulture) + ">";
             }
-            else prefix = "<P2><L1>+";
+            else prefix = "<P2><L1>";
 
             StringBuilder sb = new StringBuilder();
             sb.Append(prefix);
@@ -1259,9 +1434,9 @@ namespace PerfHud
         static string AnchorPrefix(Config cfg)
         {
             string anchor = (cfg.Anchor ?? "TR").ToUpperInvariant();
-            if (anchor == "TL") return "<P0><L0>+";
-            if (anchor == "BL") return "<P6><L2>+";
-            if (anchor == "BR") return "<P8><L3>+";
+            if (anchor == "TL") return "<P0><L0>";
+            if (anchor == "BL") return "<P6><L2>";
+            if (anchor == "BR") return "<P8><L3>";
             if (anchor == "CUSTOM")
             {
                 int ox, oy;
@@ -1270,7 +1445,7 @@ namespace PerfHud
                 int py = Math.Max(0, cfg.PosY - oy);
                 return "<P=" + px.ToString(CultureInfo.InvariantCulture) + "," + py.ToString(CultureInfo.InvariantCulture) + ">";
             }
-            return "<P2><L1>+";
+            return "<P2><L1>";
         }
 
 class OsdRowLine
@@ -2125,12 +2300,12 @@ class OsdRowLine
 
             // RTSS sticky layer: anchors the whole OSD block to a screen corner regardless of
             // game resolution / window mode / RTSS profile anchor. Verified against RTSS 7.3.7 (SM v2.21):
-            // "<P0><L0>+" = top-left, "<P2><L1>+" = top-right, "<P6><L2>+" = bottom-left, "<P8><L3>+" = bottom-right.
+            // "<P0><L0>" = top-left, "<P2><L1>" = top-right, "<P6><L2>" = bottom-left, "<P8><L3>" = bottom-right.
             string anchor = (cfg.Anchor ?? "TR").ToUpperInvariant();
             string prefix;
-            if (anchor == "TL") prefix = "<P0><L0>+";
-            else if (anchor == "BL") prefix = "<P6><L2>+";
-            else if (anchor == "BR") prefix = "<P8><L3>+";
+            if (anchor == "TL") prefix = "<P0><L0>";
+            else if (anchor == "BL") prefix = "<P6><L2>";
+            else if (anchor == "BR") prefix = "<P8><L3>";
             else if (anchor == "CUSTOM")
             {
                 // RTSS <P=x,y> is an offset from RTSS Global profile OSD anchor: screen = P + (PositionX, PositionY+1).
@@ -2140,7 +2315,7 @@ class OsdRowLine
                 int py = Math.Max(0, cfg.PosY - oy);
                 prefix = "<P=" + px.ToString(CultureInfo.InvariantCulture) + "," + py.ToString(CultureInfo.InvariantCulture) + ">";
             }
-            else prefix = "<P2><L1>+";
+            else prefix = "<P2><L1>";
 
             StringBuilder sb = new StringBuilder();
             sb.Append(prefix);
@@ -2169,6 +2344,7 @@ class OsdRowLine
         Thread monThread;
         volatile bool running;
         readonly object logLock = new object();
+        volatile bool logMuted;
         readonly object stateLock = new object();
 
         // published state for UI
@@ -2190,12 +2366,17 @@ class OsdRowLine
         long lastSampleTick;
         int lastSampleFrames;
         double lastSampleSumUs;
+        int sampleRebaseRequested;                 // v3.01: 重新开启采样时立即重置基线，避免把关闭期间的空档算进首个采样
+        readonly object chartCfgLock = new object(); // v3.01: 采样开关跨 UI/监控线程安全读写
         long lastCleanupTick;
         public int ReportRevision;
         readonly object reportStoreLock = new object();
         List<SessionReport> reportCache;
         DateTime reportCacheStamp;
         int reportCacheCount;
+        // v2.72: per-file parse cache so saving one report only parses that file, not the whole library
+        sealed class ReportFileCacheEntry { public long Length; public DateTime WriteUtc; public SessionReport Report; }
+        Dictionary<string, ReportFileCacheEntry> reportFileCache = new Dictionary<string, ReportFileCacheEntry>(StringComparer.OrdinalIgnoreCase);
         readonly RollingWindow rolling = new RollingWindow();
         int ringPos = -1;
         volatile bool osdShown;
@@ -2205,6 +2386,8 @@ class OsdRowLine
         readonly List<string> osdPlainTmp = new List<string>(24);
         DragOverlayEx dragOverlay;
         int releasingMemory;
+        long lastIdleTrimTick;
+        int idleTrimBusy;   // v3.16: 无游戏空闲时定期压缩本进程托管堆并归还工作集，防止长时间挂后台内存缓慢上涨
         readonly object graphStateLock = new object();
         GraphOverlayState graphState = new GraphOverlayState();
         readonly OsdGraphLayout osdGraphLayout = new OsdGraphLayout();
@@ -2238,6 +2421,7 @@ class OsdRowLine
             ExeDir = exeDir;
             ConfigPath = Path.Combine(exeDir, "config.json");
             Cfg = Config.Load(ConfigPath);
+            Theme.ApplyStyle(Cfg.UiStyle);
             Directory.CreateDirectory(Resolve(Cfg.ScreenshotDir));
             try { Directory.CreateDirectory(ResolveShotSettings().Dir); } catch { }
             Directory.CreateDirectory(Resolve(Cfg.ReportDir));
@@ -2245,9 +2429,23 @@ class OsdRowLine
 
             hub.SetExtraKeys(Cfg.ExtraSensors);
             hub.PreciseHw = Cfg.PreciseReadings;
+            hub.HwPollMs = Cfg.HwPollMs;
+            appliedHwPollMs = Cfg.HwPollMs;
             if (Cfg.PreciseReadings)
             {
-                if (!IsHwinfoRunning()) StartHwinfoCore(true);
+                // v3.14: 即使 HWiNFO 已在运行（上次残留），也先把所选读取频率同步进 INI；有变化才重启使其生效
+                string hwExe = ResolveHwinfoExe();
+                bool iniChanged = !string.IsNullOrEmpty(hwExe) && File.Exists(hwExe) && EnsureHwinfoQuietIni(hwExe, Cfg.HwPollMs);
+                if (IsHwinfoRunning())
+                {
+                    if (iniChanged)
+                    {
+                        StopHwinfoCore(false);
+                        System.Threading.Thread.Sleep(300);
+                        StartHwinfoCore(true);
+                    }
+                }
+                else StartHwinfoCore(true);
             }
             else if (IsHwinfoRunning()) StopHwinfoCore(true);
             hub.Start();
@@ -2375,7 +2573,7 @@ class OsdRowLine
                 && target.ResolutionX > 0 && target.ResolutionY > 0;
             Rectangle outRect = Rectangle.Empty;
             float[] arr = null; int n = 0; float maxMs = Math.Max(5f, Cfg.GraphMaxMs);
-            Color col = Color.FromArgb(200, 200, 200);
+            Color col = Theme.G(200);
             float op = Math.Max(0.08f, Math.Min(1f, Cfg.OsdOpacityPct / 100f));
             if (vis)
             {
@@ -2385,8 +2583,13 @@ class OsdRowLine
                 {
                     int lines = osdPlainLines > 0 ? osdPlainLines : 22;
                     int chars = osdPlainMaxChars > 0 ? osdPlainMaxChars : 68;
-                    int w, h;
-                    OsdComposer.EstimatePixelSize(lines, chars, Cfg.OsdScalePct, out w, out h);
+                    // v3.15: use the real RTSS profile font + ZoomRatio metrics instead of a fixed 6.0/10.4 px guess.
+                    // On PCs with a larger RTSS font/zoom the old guess was far too small, so the graph overlay drifted upward over RAM/GAME.
+                    float cw, lh; string md;
+                    RtssProfile.GetCellMetrics(target.Name, Cfg.OsdScalePct, out cw, out lh, out md);
+                    float blockW = chars * cw, blockH = lines * lh;
+                    int w = Math.Max(1, (int)Math.Ceiling(blockW));
+                    int h = Math.Max(1, (int)Math.Ceiling(blockH));
                     int sw = target.ResolutionX, sh = target.ResolutionY;
                     Rectangle gs = cl.Width > 0 && cl.Height > 0 ? Screen.FromRectangle(cl).Bounds : DisplayUtil.Resolve(Cfg.OsdMonitor).Bounds;
                     string a = (Cfg.Anchor ?? "TR").ToUpperInvariant();
@@ -2398,12 +2601,10 @@ class OsdRowLine
                     else { x = sw - w - 2; y = 2; }
                     x = ClampInt(x, 1, Math.Max(1, sw - w));
                     y = ClampInt(y, 2, Math.Max(2, sh - h));
-                    float cw = 6.0f * Cfg.OsdScalePct / 100f;
-                    float lh = 10.4f * Cfg.OsdScalePct / 100f;
                     float sx = cl.Width / (float)target.ResolutionX;
                     float sy = cl.Height / (float)target.ResolutionY;
                     float gx = cl.X + (x + osdGraphLayout.StartCol * cw) * sx;
-                    float gy = cl.Y + (y + osdGraphLayout.RowIndex * lh) * sy;
+                    float gy = cl.Y + (y + osdGraphLayout.RowIndex * lh + 1f) * sy;
                     float gw = osdGraphLayout.WidthCols * cw * sx;
                     float gh = osdGraphLayout.Rows * lh * sy;
                     outRect = new Rectangle((int)Math.Floor(gx), (int)Math.Floor(gy), Math.Max(1, (int)Math.Ceiling(gw)), Math.Max(1, (int)Math.Ceiling(gh)));
@@ -2484,7 +2685,7 @@ class OsdRowLine
 
         public void Log(string s)
         {
-            if (!Cfg.Log) return;
+            if (!Cfg.Log || logMuted) return;
             try
             {
                 lock (logLock)
@@ -2495,6 +2696,52 @@ class OsdRowLine
                 }
             }
             catch { }
+        }
+
+        /// <summary>v2.81: 删除全部 PerfHUD 运行日志并暂停本次运行的后续日志写入（重启后恢复），保证删完不会马上又出现。</summary>
+        public bool DeleteRuntimeLog(out string err)
+        {
+            err = "";
+            try
+            {
+                lock (logLock)
+                {
+                    logMuted = true;
+                    try { Cfg.Log = false; SaveConfig(); } catch { } // v2.82: 删除后持久关闭日志，重启也不会再生成
+                    string main = Path.Combine(ExeDir, "perfhud.log");
+                    string[] files = null;
+                    try { files = Directory.GetFiles(ExeDir, "perfhud.log*"); }
+                    catch { files = File.Exists(main) ? new string[] { main } : new string[0]; }
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        string f = files[i];
+                        bool gone = false;
+                        for (int attempt = 0; attempt < 5 && !gone; attempt++)
+                        {
+                            try { if (!File.Exists(f)) { gone = true; break; } File.Delete(f); gone = !File.Exists(f); }
+                            catch { Thread.Sleep(40); }
+                        }
+                        if (!gone)
+                        {
+                            // 被占用时尝试清空内容
+                            try
+                            {
+                                using (FileStream fs = new FileStream(f, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                                { fs.SetLength(0); fs.Flush(); }
+                                gone = true;
+                            }
+                            catch { }
+                        }
+                        if (!gone && File.Exists(f))
+                        {
+                            err = "无法删除（可能被其他程序占用）：" + f;
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex) { err = ex.Message; return false; }
         }
 
         public void SaveConfig()
@@ -2587,8 +2834,10 @@ class OsdRowLine
             if (panel != null && !panel.IsDisposed && panel.Visible) panel.Hide();
             int lines = osdPlainLines > 0 ? osdPlainLines : 22;
             int chars = osdPlainMaxChars > 0 ? osdPlainMaxChars : 68;
-            int w, h;
-            OsdComposer.EstimatePixelSize(lines, chars, Cfg.OsdScalePct, out w, out h);
+            float dcw, dlh; string dmd;
+            RtssProfile.GetCellMetrics(Target != null ? Target.Name : "", Cfg.OsdScalePct, out dcw, out dlh, out dmd);
+            int w = Math.Max(1, (int)Math.Ceiling(chars * dcw) + 8);
+            int h = Math.Max(1, (int)Math.Ceiling(lines * dlh) + 8);
             Screen targetScreen = DisplayUtil.Resolve(Cfg.OsdMonitor);
             Rectangle scr = targetScreen.Bounds;
             string a = (Cfg.Anchor ?? "TR").ToUpperInvariant();
@@ -2643,9 +2892,9 @@ class OsdRowLine
                 {
                     g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                     g.Clear(Color.Transparent);
-                    using (SolidBrush bg = new SolidBrush(Color.FromArgb(28, 28, 28))) g.FillEllipse(bg, 0, 0, 31, 31);
-                    using (Pen p = new Pen(Color.FromArgb(176, 176, 176), 2f)) g.DrawEllipse(p, 1, 1, 29, 29);
-                    using (Pen p2 = new Pen(Color.FromArgb(200, 200, 200), 2.4f))
+                    using (SolidBrush bg = new SolidBrush(Theme.G(28))) g.FillEllipse(bg, 0, 0, 31, 31);
+                    using (Pen p = new Pen(Theme.G(176), 2f)) g.DrawEllipse(p, 1, 1, 29, 29);
+                    using (Pen p2 = new Pen(Theme.G(200), 2.4f))
                     {
                         g.DrawLines(p2, new Point[] { new Point(7, 22), new Point(11, 22), new Point(14, 10), new Point(18, 22), new Point(21, 16), new Point(25, 16) });
                     }
@@ -2719,6 +2968,23 @@ class OsdRowLine
             panel.Activate();
         }
 
+        /// <summary>v2.68: 界面风格切换后，按新主题关闭并重建主窗口。</summary>
+        public void ReopenPanel()
+        {
+            try
+            {
+                if (panel != null && !panel.IsDisposed)
+                {
+                    panel.AllowClose = true;
+                    panel.Close();
+                    panel.Dispose();
+                }
+            }
+            catch { }
+            panel = null;
+            ShowPanel();
+        }
+
         System.Windows.Forms.Timer startupShowTimer;
         /// <summary>v2.59: 首次启动时等消息循环跑起来后自动显示主页面。</summary>
         public void ShowPanelSoon(int delayMs)
@@ -2742,14 +3008,29 @@ class OsdRowLine
         {
             hub.SetExtraKeys(Cfg.ExtraSensors);
             hub.PreciseHw = Cfg.PreciseReadings;
+            hub.HwPollMs = Cfg.HwPollMs;
             SaveConfig();
             if (!hotkeysSuspended && HotkeySig() != lastHotkeySig) RegisterHotkeys();
-            Log("config applied: anchor=" + Cfg.Anchor + " osd=" + Cfg.OsdEnabled + " desktopOsd=" + Cfg.DesktopOsd + " scale=" + Cfg.OsdScalePct + "% graph=" + Cfg.ShowGraph + " shotAB=" + Cfg.ScreenshotUseAfterburner + " autoHW=" + Cfg.AutoStartHWiNFO + " precise=" + Cfg.PreciseReadings);
+            Log("config applied: anchor=" + Cfg.Anchor + " osd=" + Cfg.OsdEnabled + " desktopOsd=" + Cfg.DesktopOsd + " scale=" + Cfg.OsdScalePct + "% graph=" + Cfg.ShowGraph + " shotAB=" + Cfg.ScreenshotUseAfterburner + " autoHW=" + Cfg.AutoStartHWiNFO + " precise=" + Cfg.PreciseReadings + " hwPoll=" + Cfg.HwPollMs);
+            bool hwPollChanged = Cfg.HwPollMs != appliedHwPollMs;
             if (Cfg.PreciseReadings)
             {
-                if (!IsHwinfoRunning()) StartHwinfoCore(true);
+                if (hwPollChanged)
+                {
+                    // v3.14: HWiNFO 只在启动时读取 SensorInterval；改频率后自动重启一次使其立即生效（INI 仍保持 SnapshotPolling=0）
+                    appliedHwPollMs = Cfg.HwPollMs;
+                    bool wasRunning = IsHwinfoRunning();
+                    if (wasRunning) { StopHwinfoCore(false); System.Threading.Thread.Sleep(300); }
+                    StartHwinfoCore(true);
+                    Log("HWiNFO poll interval -> " + Cfg.HwPollMs + " ms (SensorInterval=" + Cfg.HwPollMs + ", SnapshotPolling=0)");
+                }
+                else if (!IsHwinfoRunning()) StartHwinfoCore(true);
             }
-            else if (IsHwinfoRunning()) StopHwinfoCore(true);
+            else
+            {
+                appliedHwPollMs = Cfg.HwPollMs;
+                if (IsHwinfoRunning()) StopHwinfoCore(true);
+            }
         }
 
         public void ApplyConfigFromPreview()
@@ -2813,7 +3094,7 @@ class OsdRowLine
 
         // Make HWiNFO start in sensors-only mode, hidden/minimized in the tray, with shared memory on and no welcome dialog.
         // Mirrors HWiNFO's own [Settings] INI keys; preserves every other line and stores a one-time .perfhud.bak backup.
-        static bool EnsureHwinfoQuietIni(string exe)
+        static bool EnsureHwinfoQuietIni(string exe, int pollMs)
         {
             try
             {
@@ -2835,9 +3116,10 @@ class OsdRowLine
                     "MinimalizeMainWnd", "MinimalizeSensors", "MinimalizeSensorsClose", "ShowWelcomeAndProgress",
                     "SensorInterval", "SnapshotPolling", "AutoUpdate", "AutoUpdateBetaDisable"
                 };
-                // v2.57: SensorInterval 从 200ms 放宽到 1000ms。200ms 会让 HWiNFO 在 437 项传感器上占用 1 核以上
-                // （实测 ~132% CPU），是开着监控玩游戏卡顿/延迟升高的主要来源；1 秒刷新仍满足 OSD 读数精度。
-                string[] wantedVals = new string[] { "1", "1", "0", "1", "1", "1", "1", "0", "1000", "1", "0", "1" };
+                // v3.10: SnapshotPolling 固定为 0（AMD 9950X3D 实测 134% -> 8.4% CPU）；SnapshotPolling=1 会持续高频采样每个核心频率，是 HWiNFO 占用异常高的主因。
+                // v3.14: SensorInterval 改为可调（1000 / 500 / 250 ms），默认 1000；只影响实时读数频率，不影响 1Hz 报告采样。
+                int poll = (pollMs == 250 || pollMs == 500 || pollMs == 1000) ? pollMs : 1000;
+                string[] wantedVals = new string[] { "1", "1", "0", "1", "1", "1", "1", "0", poll.ToString(CultureInfo.InvariantCulture), "0", "0", "1" };
                 List<string> lines = new List<string>();
                 if (File.Exists(ini)) lines.AddRange(File.ReadAllLines(ini, Encoding.UTF8));
                 int secStart = -1, secEnd = lines.Count;
@@ -2903,8 +3185,8 @@ class OsdRowLine
                 if (IsHwinfoRunning()) return false;
                 string p = ResolveHwinfoExe();
                 if (string.IsNullOrEmpty(p) || !File.Exists(p)) { Log("HWiNFO exe not found: " + p); return false; }
-                bool iniChanged = EnsureHwinfoQuietIni(p);
-                if (iniChanged) Log("HWiNFO quiet INI ensured: " + p);
+                bool iniChanged = EnsureHwinfoQuietIni(p, Cfg.HwPollMs);
+                if (iniChanged) Log("HWiNFO quiet INI ensured: " + p + " (SensorInterval=" + Cfg.HwPollMs + ", SnapshotPolling=0)");
                 ProcessStartInfo psi = new ProcessStartInfo(p);
                 psi.UseShellExecute = true;
                 psi.WorkingDirectory = Path.GetDirectoryName(p);
@@ -2956,6 +3238,7 @@ class OsdRowLine
         }
 
         int hwPriorityPid = 0;
+        int appliedHwPollMs = 1000;
         /// <summary>v2.58: HWiNFO 正常优先级下即使 1 秒轮询也会和游戏抢调度；降到 BelowNormal 让游戏始终优先。</summary>
         void TryLowerHwinfoPriority()
         {
@@ -2997,6 +3280,27 @@ class OsdRowLine
             monThread.Name = "PerfHUD-Monitor";
             try { monThread.Priority = ThreadPriority.BelowNormal; } catch { }
             monThread.Start();
+            // v2.79: 启动台优雅退出信号（避免直接 Kill 丢失最后一场对局）
+            try
+            {
+                Thread ew = new Thread(delegate()
+                {
+                    try
+                    {
+                        using (EventWaitHandle ev = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\PerfHUD_GracefulExit"))
+                        {
+                            if (ev.WaitOne())
+                            {
+                                Log("graceful exit requested by launcher");
+                                try { ExitThread(); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                });
+                ew.IsBackground = true; ew.Name = "PerfHUD-ExitWatcher"; ew.Start();
+            }
+            catch { }
         }
 
         static bool IsRtssRunning()
@@ -3204,7 +3508,6 @@ class OsdRowLine
             bool osdLogged = false, osdFailLogged = false;
             string lastSourceLine = "";
             long nextAliveCheck = 0;
-            long lastChartCfgTick = 0;
             long lastProcMemTick = 0;
             int lastProcMemPid = 0;
             long nextRtssProcCheck = 0;
@@ -3213,6 +3516,8 @@ class OsdRowLine
             {
                 while (running)
                 {
+                  try
+                  {
                     long t = NowMs();
                     // v2.50: if the user closes RTSS while a game is running, stop writing to its shared memory
                     // immediately and do NOT auto-relaunch RTSS mid-game (injecting/unhooking hooks mid-game can crash the game).
@@ -3431,7 +3736,7 @@ class OsdRowLine
                     {
                         resetRequested = false;
                         AppEntryInfo keep = target;
-                        FinalizeCurrent("手动保存");
+                        FinalizeCurrent("手动保存", true);
                         if (keep != null)
                         {
                             cur = new GameSession();
@@ -3448,10 +3753,12 @@ class OsdRowLine
                     // ----- 1 Hz performance timeline sampling -----
                     if (cur != null)
                     {
-                        if (t - lastChartCfgTick >= 1000 || t < lastChartCfgTick)
+                        // v3.01: 每个监控 tick 都同步采样开关，UI 切换后不再等 1 秒才生效
+                        bool wantCap = ChartCaptureFor(cur.GameName);
+                        if (cur.ChartCapture != wantCap)
                         {
-                            lastChartCfgTick = t;
-                            cur.ChartCapture = ChartCaptureFor(cur.GameName);   // v2.22: pick up manual per-game toggle live (1Hz check)
+                            cur.ChartCapture = wantCap;
+                            Interlocked.Exchange(ref sampleRebaseRequested, wantCap ? 1 : 0);
                         }
                         MaybeSampleSession(t, false);
                     }
@@ -3524,7 +3831,9 @@ class OsdRowLine
                             if (osdShown && !osdLogged)
                             {
                                 osdLogged = true; osdFailLogged = false;
-                                Log("OSD shown slot=" + rtss.MySlot + " res=" + rx + "x" + ry + " anchor=" + Cfg.Anchor + " pos=" + Cfg.PosX + "," + Cfg.PosY + " scale=" + Cfg.OsdScalePct + "% :: " + text.Replace("\n", " | "));
+                                float lcw, llh; string lmd;
+                                RtssProfile.GetCellMetrics(target != null ? target.Name : "", Cfg.OsdScalePct, out lcw, out llh, out lmd);
+                                Log("OSD shown slot=" + rtss.MySlot + " res=" + rx + "x" + ry + " anchor=" + Cfg.Anchor + " pos=" + Cfg.PosX + "," + Cfg.PosY + " scale=" + Cfg.OsdScalePct + "% metrics=[" + lmd + "] :: " + text.Replace("\n", " | "));
                             }
                             else if (!osdShown && !osdFailLogged)
                             {
@@ -3544,6 +3853,27 @@ class OsdRowLine
                         Log("OSD released (" + why + ")");
                     }
                     try { UpdateGraphOverlay(target, fgPid); } catch { }
+                    // v3.16: 空闲（无游戏会话）时每 5 分钟检查一次，工作集超过 110MB 才在后台线程静默 TrimSelf，游戏运行中不触发。
+                    if (cur == null && t > 60000 && t - lastIdleTrimTick > 300000)
+                    {
+                        lastIdleTrimTick = t;
+                        if (Interlocked.CompareExchange(ref idleTrimBusy, 1, 0) == 0)
+                        {
+                            ThreadPool.QueueUserWorkItem(delegate
+                            {
+                                try
+                                {
+                                    long ws = 0;
+                                    try { using (Process sp = Process.GetCurrentProcess()) ws = sp.WorkingSet64; } catch { }
+                                    if (ws > 110L * 1024 * 1024) MemoryRelease.TrimSelf();
+                                }
+                                catch { }
+                                finally { Interlocked.Exchange(ref idleTrimBusy, 0); }
+                            });
+                        }
+                    }
+                  }
+                  catch (Exception ex) { Log("monitor tick exception (recovered): " + ex.GetType().Name + ": " + ex.Message); }
                     Thread.Sleep(dragging ? 25 : Math.Max(16, Cfg.PollMs));
                 }
             }
@@ -3555,24 +3885,36 @@ class OsdRowLine
             }
         }
 
+        // v2.76: RTSS 的 dwStatFrameTimeBufFramerate 在会话刚建立/加载切换时会残留上一个进程或异常的高值
+        // （例如开局直接显示 2768 FPS），必须同时满足：本地已收到足够帧、与帧时间环实测帧率量级一致。
+        bool TryValidRtssFps(AppEntryInfo target, FrameStats st, double measuredFps, out double rtFps)
+        {
+            rtFps = 0;
+            if (target == null || target.FtBufFramerate <= 0 || st == null) return false;
+            if (st.Frames < 5 || st.SumUs <= 0) return false;
+            double f = target.FtBufFramerate / 10.0;
+            if (f < 0.5 || f > 2000) return false;
+            if (double.IsNaN(measuredFps) || measuredFps <= 0) return false;
+            double hi = Math.Max(measuredFps * 3.0, measuredFps + 240.0);
+            double lo = measuredFps / 3.0;
+            if (f > hi || f < lo) return false;
+            rtFps = f;
+            return true;
+        }
+
         double CalcInstantFps(FrameStats st, long now, AppEntryInfo target)
         {
-            // v2.56: 直接使用 RTSS 自己维护的瞬时帧率（APP_ENTRY +5024，单位 0.1 FPS，每秒更新一次）。
-            // 与 MSI Afterburner / RTSS 内置 OSD 的读数同源，开启 DLSS/FSR 帧生成时也不会像按 1 秒帧时间环
-            // 求和那样在 200~1200 FPS 之间乱跳。
-            if (target != null && target.FtBufFramerate > 0)
-            {
-                double rtFps = target.FtBufFramerate / 10.0;
-                if (rtFps >= 0.5 && rtFps <= 10000)
-                {
-                    fpsSmooth = rtFps;
-                    fpsHistN = 0; fpsHistPos = 0;
-                    return rtFps;
-                }
-            }
-            // 回退：最近 1 秒帧时间窗口 → 三点中值 → EMA 平滑，避免单次窗口抖动直接显示到 OSD。
+            // v2.76: 优先用 RTSS 瞬时帧率，但先做有效性校验，拒绝开局残留的几千帧假值。
             double raw = rolling.AvgFpsWindow(1000000);
             if (double.IsNaN(raw) || raw <= 0) raw = st.InstantAvgFps;
+            double rtFps;
+            if (TryValidRtssFps(target, st, raw, out rtFps))
+            {
+                fpsSmooth = rtFps;
+                fpsHistN = 0; fpsHistPos = 0;
+                return rtFps;
+            }
+            // 回退：最近 1 秒帧时间窗口 → 三点中值 → EMA 平滑，避免单次窗口抖动直接显示到 OSD。
             if (double.IsNaN(raw) || raw <= 0) return fpsSmooth > 0 ? fpsSmooth : 0;
             fpsHist[fpsHistPos] = raw;
             fpsHistPos = (fpsHistPos + 1) % 3;
@@ -3592,7 +3934,17 @@ class OsdRowLine
         {
             GameSession s = cur;
             if (s == null) return;
-            if (!s.ChartCapture) return;   // v2.22: 图像数据采集关闭 → 不记录每秒采样
+            if (!s.ChartCapture)
+            {
+                // v3.01: 关闭后立即停采，并持续把基线跟到当前帧，重新开启时不会出现跨空档大样本
+                lastSampleTick = 0; lastSampleFrames = s.Stats.Frames; lastSampleSumUs = s.Stats.SumUs;
+                return;
+            }
+            if (Interlocked.Exchange(ref sampleRebaseRequested, 0) == 1)
+            {
+                lastSampleTick = 0; lastSampleFrames = s.Stats.Frames; lastSampleSumUs = s.Stats.SumUs;
+                return;
+            }
             if (lastSampleTick == 0)
             {
                 lastSampleTick = t; lastSampleFrames = s.Stats.Frames; lastSampleSumUs = s.Stats.SumUs;
@@ -3604,15 +3956,20 @@ class OsdRowLine
             if (dt <= 0) { lastSampleTick = t; lastSampleFrames = s.Stats.Frames; lastSampleSumUs = s.Stats.SumUs; return; }
             int df = s.Stats.Frames - lastSampleFrames;
             double dsumUs = s.Stats.SumUs - lastSampleSumUs;
-            // v2.56: 报告采样优先采用 RTSS 自己的帧率（0.1 FPS 精度），与 OSD/小飞机读数一致；
-            // 不可用时再按实际帧时间和计算。
+            // v2.76: 优先采用 RTSS 帧率，但经同一套量级校验；不可用时按实际帧时间和计算。
             AppEntryInfo tr = Target;
-            double fps;
-            if (tr != null && tr.FtBufFramerate > 0 && tr.FtBufFramerate <= 100000) fps = tr.FtBufFramerate / 10.0;
-            else fps = (df > 0 && dsumUs > 0) ? df * 1e6 / dsumUs : (df > 0 ? df * 1000.0 / dt : 0);
+            double measured = (df > 0 && dsumUs > 0) ? df * 1e6 / dsumUs : (df > 0 ? df * 1000.0 / dt : 0);
+            double fps, rtFps;
+            if (TryValidRtssFps(tr, s.Stats, measured, out rtFps)) fps = rtFps;
+            else fps = measured;
             if (force && s.Samples.Count == 0 && fps <= 0) fps = s.Stats.InstantAvgFps;
             double elapsed = Math.Max(0, (DateTime.Now - s.StartTime).TotalSeconds);
             ReportSample rs = ReportSample.Capture(elapsed, fps, hub.Current, Live);
+            // v2.70: 1% Low / 0.1% Low 直接按这一秒间隔内的原始帧时间统计，不做 60/120 秒滚动
+            rs.Low1Fps = s.Stats.LowFpsRange(lastSampleFrames, s.Stats.Frames, 1.0);
+            rs.Low01Fps = s.Stats.LowFpsRange(lastSampleFrames, s.Stats.Frames, 0.1);
+            if (double.IsNaN(rs.Low1Fps)) rs.Low1Fps = -1;
+            if (double.IsNaN(rs.Low01Fps)) rs.Low01Fps = -1;
             lock (stateLock) { if (s.Samples.Count < 28800) s.Samples.Add(rs); }
             lastSampleTick = t; lastSampleFrames = s.Stats.Frames; lastSampleSumUs = s.Stats.SumUs;
         }
@@ -3629,18 +3986,42 @@ class OsdRowLine
             get { GameSession s = cur; return s != null ? s.StartTime.Ticks : 0L; }
         }
 
+        public int CurrentLiveSampleCount
+        {
+            get { GameSession s = cur; if (s == null) return -1; lock (stateLock) { return s.Samples != null ? s.Samples.Count : 0; } }
+        }
+
+        public bool CurrentLiveChartCapture
+        {
+            get { GameSession s = cur; return s != null && s.ChartCapture; }
+        }
+
+        public double CurrentLiveElapsedSeconds
+        {
+            get { GameSession s = cur; return s != null ? Math.Max(0, (DateTime.Now - s.StartTime).TotalSeconds) : 0; }
+        }
+
+        public double CurrentLiveFps
+        {
+            get { LiveView lv = Live; return lv != null ? lv.InstantFps : 0; }
+        }
+
+
         public bool ChartCaptureFor(string gameName)
         {
             if (string.IsNullOrEmpty(gameName)) return true;
             string k = gameName.Trim().ToLowerInvariant();
-            Dictionary<string, bool> map = Cfg != null ? Cfg.GameChartCapture : null;
-            if (map == null) return true;
-            bool v;
-            if (map.TryGetValue(k, out v)) return v;
-            // tolerate keys written without .exe
-            if (k.EndsWith(".exe") && map.TryGetValue(k.Substring(0, k.Length - 4), out v)) return v;
-            if (!k.EndsWith(".exe") && map.TryGetValue(k + ".exe", out v)) return v;
-            return true;
+            lock (chartCfgLock)
+            {
+                Dictionary<string, bool> map = Cfg != null ? Cfg.GameChartCapture : null;
+                if (map == null) return true;
+                bool v;
+                if (map.TryGetValue(k, out v)) return v;
+                // tolerate keys written without .exe
+                if (k.EndsWith(".exe") && map.TryGetValue(k.Substring(0, k.Length - 4), out v)) return v;
+                if (!k.EndsWith(".exe") && map.TryGetValue(k + ".exe", out v)) return v;
+                return true;
+            }
         }
 
         public void SetChartCaptureFor(string gameName, bool enabled)
@@ -3648,11 +4029,31 @@ class OsdRowLine
             if (string.IsNullOrEmpty(gameName)) return;
             string k = gameName.Trim().ToLowerInvariant();
             if (k.EndsWith(".exe")) k = k.Substring(0, k.Length - 4);
-            if (Cfg.GameChartCapture == null) Cfg.GameChartCapture = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            // store base name (no .exe) -> false only; enabled = remove override (default on)
-            Cfg.GameChartCapture.Remove(k + ".exe");
-            if (enabled) Cfg.GameChartCapture.Remove(k);
-            else Cfg.GameChartCapture[k] = false;
+            lock (chartCfgLock)
+            {
+                if (Cfg.GameChartCapture == null) Cfg.GameChartCapture = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                // store base name (no .exe) -> false only; enabled = remove override (default on)
+                Cfg.GameChartCapture.Remove(k + ".exe");
+                if (enabled) Cfg.GameChartCapture.Remove(k);
+                else Cfg.GameChartCapture[k] = false;
+            }
+            // v3.01: 直接同步到正在运行的对局，不等监控线程下次轮询
+            GameSession s = cur;
+            if (s != null)
+            {
+                string cg = Path.GetFileName(s.GameName ?? "").Trim().ToLowerInvariant();
+                string ck = Path.GetFileName(gameName ?? "").Trim().ToLowerInvariant();
+                if (!ck.EndsWith(".exe")) ck += ".exe";
+                if (!cg.EndsWith(".exe")) cg += ".exe";
+                if (cg == ck)
+                {
+                    bool was = s.ChartCapture;
+                    s.ChartCapture = enabled;
+                    if (enabled && !was) Interlocked.Exchange(ref sampleRebaseRequested, 1);
+                    if (!enabled) Interlocked.Exchange(ref sampleRebaseRequested, 0);
+                    Log(enabled ? "live sampling enabled: " + s.GameName : "live sampling disabled: " + s.GameName);
+                }
+            }
         }
 
         public void InvalidateReportCache()
@@ -3730,8 +4131,40 @@ class OsdRowLine
                 baseName = ReportWriter.Sanitize(baseName.Trim());
                 if (baseName.Length == 0) baseName = "report_trim_" + trimmed.StartTime.ToString("yyyyMMdd-HHmmss");
                 string dir = Resolve(Cfg.ReportDir);
+                // v2.79: 文件名冲突时不覆盖其他历史报告；若正好沿用原报告名则允许替换（旧文件随后删除）
+                string oldBaseName = !string.IsNullOrEmpty(src.FilePath) ? Path.GetFileNameWithoutExtension(src.FilePath) : "";
+                string unique = baseName; int suffix = 2;
+                while (!string.Equals(unique, oldBaseName, StringComparison.OrdinalIgnoreCase) && HasReportBase(dir, unique))
+                    unique = baseName + "_" + (suffix++);
+                baseName = unique;
                 PerformanceReportStore.WriteTrimmedFiles(trimmed, dir, baseName, out jsonPath, out htmlPath, out txtPath);
                 trimmed.FilePath = jsonPath; trimmed.HtmlPath = htmlPath ?? "";
+                // v2.77: 裁切完成后直接删除原报告（旧数据不再保留），含原报告的 .csv / 收藏夹旧副本。
+                if (!string.IsNullOrEmpty(src.FilePath))
+                {
+                    string oldBase = Path.Combine(dir, Path.GetFileNameWithoutExtension(src.FilePath));
+                    string newBase = Path.Combine(dir, Path.GetFileNameWithoutExtension(jsonPath));
+                    string[] exts = new string[] { ".json", ".txt", ".html", ".csv" };
+                    int removedOld = 0;
+                    for (int i = 0; i < exts.Length; i++)
+                    {
+                        string oldFile = oldBase + exts[i];
+                        string newFile = newBase + exts[i];
+                        if (exts[i] != ".csv" && string.Equals(oldFile, newFile, StringComparison.OrdinalIgnoreCase)) continue;
+                        try { if (File.Exists(oldFile)) { File.Delete(oldFile); removedOld++; } } catch { }
+                    }
+                    try
+                    {
+                        string oldFavBase = Path.Combine(ResolveReportFavoritesDir(), Path.GetFileNameWithoutExtension(src.FilePath));
+                        for (int i = 0; i < exts.Length; i++)
+                        {
+                            string f = oldFavBase + exts[i];
+                            try { if (File.Exists(f)) File.Delete(f); } catch { }
+                        }
+                    }
+                    catch { }
+                    if (removedOld > 0) Log("trimmed report replaced original, deleted old files: " + removedOld + " (" + Path.GetFileName(src.FilePath) + ")");
+                }
                 if (alsoFavorite)
                 {
                     string favDir = ResolveReportFavoritesDir();
@@ -3745,6 +4178,125 @@ class OsdRowLine
                 return trimmed;
             }
             catch (Exception ex) { Log("trim save failed: " + ex.Message); return null; }
+        }
+
+        public static bool HasReportBasePublic(string dir, string baseName) { return HasReportBase(dir, baseName); }
+
+        static bool HasReportBase(string dir, string baseName)
+        {
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(baseName)) return false;
+            for (int i = 0; i < ReportCompanionExts.Length; i++)
+                if (File.Exists(Path.Combine(dir, baseName + ReportCompanionExts[i]))) return true;
+            return false;
+        }
+
+        /// <summary>v2.83: 删除单份报告（含报告目录与收藏夹中的配套文件），带直接路径兜底。</summary>
+        public bool DeleteReport(SessionReport r)
+        {
+            if (r == null) return false;
+            try
+            {
+                int removed = 0;
+                string dir = Resolve(Cfg.ReportDir);
+                string bn = PerformanceReportStore.BaseNameOf(r);
+                if (!string.IsNullOrEmpty(bn)) DeleteReportBase(dir, bn, ref removed);
+                // 兜底：直接按 FilePath 删除（防止裁切/重名/旧缓存导致基名不一致）
+                if (!string.IsNullOrEmpty(r.FilePath))
+                {
+                    string fdir = Path.GetDirectoryName(r.FilePath);
+                    string fbn = Path.GetFileNameWithoutExtension(r.FilePath);
+                    if (!string.IsNullOrEmpty(fdir)) { DeleteReportBase(fdir, fbn, ref removed); DeleteReportBase(dir, fbn, ref removed); }
+                    try { DeleteReportBase(ResolveReportFavoritesDir(), fbn, ref removed); } catch { }
+                }
+                else
+                {
+                    try { DeleteReportBase(ResolveReportFavoritesDir(), bn, ref removed); } catch { }
+                }
+                if (removed > 0) { InvalidateReportCache(); ReportRevision++; Log("report deleted: " + bn + " files=" + removed); return true; }
+            }
+            catch { }
+            return false;
+        }
+
+        void DeleteReportBase(string dir, string baseName, ref int removed)
+        {
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(baseName)) return;
+            string bp = Path.Combine(dir, baseName);
+            for (int i = 0; i < ReportCompanionExts.Length; i++)
+            {
+                try
+                {
+                    string f = bp + ReportCompanionExts[i];
+                    if (!File.Exists(f)) continue;
+                    try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
+                    File.Delete(f); removed++;
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>v2.78: 日历页「全部删除」——删除报告目录与收藏夹中的全部报告文件（不可恢复）。</summary>
+        public int DeleteAllReports()
+        {
+            int reports = 0, files = 0;
+            try
+            {
+                string dir = Resolve(Cfg.ReportDir);
+                reports += DeleteAllReportFilesIn(dir, ref files);
+                string favDir = ResolveReportFavoritesDir();
+                if (Directory.Exists(favDir)) DeleteAllReportFilesIn(favDir, ref files);
+                InvalidateReportCache();
+                Log("all reports deleted: reports=" + reports + " files=" + files);
+            }
+            catch (Exception ex) { Log("delete all reports failed: " + ex.Message); }
+            return reports;
+        }
+
+        int DeleteAllReportFilesIn(string dir, ref int files)
+        {
+            int reports = 0;
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return 0;
+            try
+            {
+                string[] all = Directory.GetFiles(dir, "*.json");
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (!IsOwnedReportJson(all[i])) continue;
+                    string bn = Path.Combine(dir, Path.GetFileNameWithoutExtension(all[i]));
+                    for (int k = 0; k < ReportCompanionExts.Length; k++)
+                    {
+                        try
+                        {
+                            string f = bn + ReportCompanionExts[k];
+                            if (File.Exists(f)) { File.Delete(f); files++; }
+                        }
+                        catch { }
+                    }
+                    reports++;
+                }
+            }
+            catch { }
+            return reports;
+        }
+
+        /// <summary>v2.79: 只把 PerfHUD 自己生成的报告 JSON 视为可清理文件，避免误删同目录的用户 JSON/TXT/CSV/HTML。</summary>
+        static bool IsOwnedReportJson(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return false;
+                string head;
+                using (StreamReader sr = new StreamReader(path, Encoding.UTF8, true, 4096))
+                {
+                    char[] buf = new char[4096];
+                    int n = sr.Read(buf, 0, buf.Length);
+                    head = new string(buf, 0, Math.Max(0, n));
+                }
+                return head.IndexOf("\"GameName\"", StringComparison.Ordinal) >= 0
+                    && head.IndexOf("\"AvgFps\"", StringComparison.Ordinal) >= 0
+                    && head.IndexOf("\"Samples\"", StringComparison.Ordinal) >= 0;
+            }
+            catch { return false; }
         }
 
         /// <summary>v2.22: enforce report library slots (ReportMaxCount) + retention (ReportRetentionDays). Deletes companion files of purged sessions.</summary>
@@ -3761,6 +4313,7 @@ class OsdRowLine
                 List<KeyValuePair<string, DateTime>> entries = new List<KeyValuePair<string, DateTime>>();
                 for (int i = 0; i < files.Length; i++)
                 {
+                    if (!IsOwnedReportJson(files[i])) continue; // v2.79: skip unrelated json
                     string baseName = Path.GetFileNameWithoutExtension(files[i]);
                     DateTime t;
                     if (!TryParseStamp(baseName, out t)) t = File.GetLastWriteTimeUtc(files[i]).ToLocalTime();
@@ -3825,13 +4378,8 @@ class OsdRowLine
         List<SessionReport> GetReportSessionsCore(bool forceReload)
         {
             List<SessionReport> result = new List<SessionReport>();
-            GameSession liveCur = cur;
-            if (liveCur != null && liveCur.Stats.Frames > 0)
-            {
-                List<ReportSample> copy;
-                lock (stateLock) { copy = new List<ReportSample>(liveCur.Samples); }
-                try { result.Add(PerformanceReportStore.FromSession(liveCur, hub.Current, true, copy)); } catch { }
-            }
+            // v2.73: during a live session only collect samples in memory; do not build/copy a live report or draw charts.
+            // The finished report is saved once when the game exits and then loaded/rendered once from disk.
             string dir = Resolve(Cfg.ReportDir);
             try
             {
@@ -3839,25 +4387,122 @@ class OsdRowLine
                 if (changed)
                 {
                     List<SessionReport> loaded = new List<SessionReport>();
-                    if (Directory.Exists(dir))
+                    string[] files = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.json") : new string[0];
+                    int n = files.Length;
+                    SessionReport[] slots = new SessionReport[n];
+                    long[] lens = new long[n];
+                    DateTime[] writes = new DateTime[n];
+                    Dictionary<string, ReportFileCacheEntry> next = new Dictionary<string, ReportFileCacheEntry>(StringComparer.OrdinalIgnoreCase);
+                    List<int> todo = new List<int>();
+                    for (int i = 0; i < n; i++)
                     {
-                        string[] files = Directory.GetFiles(dir, "*.json");
-                        for (int i = 0; i < files.Length; i++)
+                        try
                         {
-                            SessionReport r = PerformanceReportStore.ReadJson(files[i]);
-                            if (r != null && r.Samples != null && (r.Samples.Count > 0 || r.NoChartData)) loaded.Add(r);
+                            FileInfo fi = new FileInfo(files[i]);
+                            if (!fi.Exists) continue;
+                            if (!IsOwnedReportJson(files[i])) continue;
+                            lens[i] = fi.Length; writes[i] = fi.LastWriteTimeUtc;
+                            ReportFileCacheEntry ce;
+                            if (reportFileCache.TryGetValue(files[i], out ce) && ce != null && ce.Report != null && ce.Length == lens[i] && ce.WriteUtc == writes[i])
+                            {
+                                slots[i] = ce.Report;
+                                next[files[i]] = ce;
+                            }
+                            else todo.Add(i);
                         }
-                        loaded.Sort(delegate(SessionReport a, SessionReport b) { return b.StartTime.CompareTo(a.StartTime); });
+                        catch { }
                     }
+                    // v2.72: only parse new/changed files, in parallel on larger libraries
+                    if (todo.Count > 0)
+                    {
+                        SessionReport[] read = new SessionReport[todo.Count];
+                        if (todo.Count > 1)
+                        {
+                            // v3.14: 限制为 2 路并行反序列化，避免 36 份报告同时用 JavaScriptSerializer 解析把峰值内存推到 ~700MB
+                            System.Threading.Tasks.Parallel.For(0, todo.Count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 2 }, delegate(int k)
+                            {
+                                try { read[k] = PerformanceReportStore.ReadJson(files[todo[k]]); } catch { read[k] = null; }
+                            });
+                        }
+                        else
+                        {
+                            try { read[0] = PerformanceReportStore.ReadJson(files[todo[0]]); } catch { read[0] = null; }
+                        }
+                        for (int k = 0; k < todo.Count; k++)
+                        {
+                            int idx = todo[k];
+                            SessionReport r = read[k];
+                            slots[idx] = r;
+                            if (r != null)
+                            {
+                                ReportFileCacheEntry ce = new ReportFileCacheEntry();
+                                ce.Length = lens[idx]; ce.WriteUtc = writes[idx]; ce.Report = r;
+                                next[files[idx]] = ce;
+                            }
+                        }
+                    }
+                    for (int i = 0; i < n; i++)
+                    {
+                        SessionReport r = slots[i];
+                        if (r != null && r.Samples != null && (r.Samples.Count > 0 || r.NoChartData)) loaded.Add(r);
+                    }
+                    loaded.Sort(delegate(SessionReport a, SessionReport b) { return b.StartTime.CompareTo(a.StartTime); });
                     reportCache = loaded;
+                    reportFileCache = next;
                     reportCacheStamp = LastWriteStamp(dir);
-                    reportCacheCount = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.json").Length : 0;
+                    reportCacheCount = n;
+                    // v3.14: 批量反序列化（JavaScriptSerializer 临时字典/字符串）会在 LOH 留下大量待回收空间，
+                    // 报告库加载完成（后台线程）后整理一次并归还工作集，空闲内存从 ~600MB 降到核心缓存大小。
+                    MemoryRelease.TrimSelf();
                 }
                 if (reportCache != null) result.AddRange(reportCache);
+                if (Cfg != null && Cfg.LiveReportDraw) { SessionReport liveRep = BuildLiveReport(); if (liveRep != null) result.Insert(0, liveRep); }
             }
             catch { }
             return result;
         }
+
+        // v3.04: 仅在「实时绘图」开关开启时构建当前对局的实时快照；默认关闭，对局结束后统一生成报告
+        SessionReport BuildLiveReport()
+        {
+            GameSession liveSes = cur;
+            if (liveSes == null) return null;
+            List<ReportSample> liveSamples = new List<ReportSample>();
+            StatsSummary fast = null;
+            bool liveCap = liveSes.ChartCapture;
+            LiveView lv = Live;
+            lock (stateLock)
+            {
+                if (liveSes.Samples != null) liveSamples.AddRange(liveSes.Samples);
+                if (liveSamples.Count == 0)
+                {
+                    fast = new StatsSummary();
+                    fast.Frames = liveSes.Stats.Frames;
+                    fast.AvgFps = liveSes.Stats.InstantAvgFps;
+                    fast.AvgFtMs = liveSes.Stats.AvgFtMs;
+                    fast.MinFps = liveSes.Stats.MaxUs > 0 ? 1e6 / liveSes.Stats.MaxUs : 0;
+                    fast.MaxFps = liveSes.Stats.MinUs > 0 ? 1e6 / liveSes.Stats.MinUs : 0;
+                    fast.Over33 = liveSes.Stats.Over33; fast.Over50 = liveSes.Stats.Over50;
+                    fast.Low1Fps = lv != null && !double.IsNaN(lv.Low1Fps) ? lv.Low1Fps : 0;
+                    fast.Low01Fps = lv != null && !double.IsNaN(lv.Low01Fps) ? lv.Low01Fps : 0;
+                }
+            }
+            if (liveSes.Stats.Frames <= 0 && liveSamples.Count == 0) return null;
+            SessionReport liveRep = PerformanceReportStore.FromSession(liveSes, hub.Current, true, liveSamples);
+            liveRep.Live = true; liveRep.FilePath = ""; liveRep.HtmlPath = "";
+            if (liveSamples.Count == 0 && fast != null)
+            {
+                liveRep.Frames = fast.Frames;
+                liveRep.AvgFps = fast.AvgFps; liveRep.AvgFtMs = fast.AvgFtMs;
+                liveRep.MinFps = fast.MinFps; liveRep.MaxFps = fast.MaxFps;
+                liveRep.Low1Fps = fast.Low1Fps; liveRep.Low01Fps = fast.Low01Fps;
+                liveRep.Over33 = fast.Over33; liveRep.Over50 = fast.Over50;
+                liveRep.MaxFtMs = fast.MinFps > 0 ? 1000.0 / fast.MinFps : 0;
+                liveRep.NoChartData = !liveCap;
+            }
+            return liveRep;
+        }
+
 
         static DateTime LastWriteStamp(string dir)
         {
@@ -3910,14 +4555,14 @@ class OsdRowLine
             catch (Exception ex) { Log("export html failed: " + ex.Message); return null; }
         }
 
-        void FinalizeCurrent(string note)
+        void FinalizeCurrent(string note, bool forceSave = false)
         {
             GameSession s = cur;
             if (s != null) MaybeSampleSession(NowMs(), true);
             cur = null;
             lastSampleTick = 0; lastSampleFrames = 0; lastSampleSumUs = 0;
             if (s == null) return;
-            if (cfgAutoSave() && s.Stats.Frames >= 30)
+            if ((forceSave || cfgAutoSave()) && s.Stats.Frames >= 30)
             {
                 string csvPath, jsonPath, htmlPath;
                 string txt = ReportWriter.Save(s, hub.Current, Cfg.SaveFrametimeCsv, Resolve(Cfg.ReportDir), out csvPath, out jsonPath, out htmlPath, note);
@@ -4043,7 +4688,7 @@ class OsdRowLine
             try { if (desktopOverlay != null && !desktopOverlay.IsDisposed) { desktopOverlay.HideOverlay(); desktopOverlay.Close(); desktopOverlay.Dispose(); desktopOverlay = null; } } catch { }
             try { if (dragOverlay != null && !dragOverlay.IsDisposed) { DragOverlayEx ov = dragOverlay; dragOverlay = null; ov.Close(); } } catch { }
             for (int i = 0; i < 90 && Thread.VolatileRead(ref pendingShots) > 0; i++) Thread.Sleep(50);
-            try { if (monThread != null) monThread.Join(2000); } catch { }
+            try { if (monThread != null) monThread.Join(8000); } catch { }
             try { if (IsRtssRunning()) RtssProfileApi.RestoreAnchor(); } catch { }
             try { hub.Stop(); } catch { }
             try { if (rtss.IsOpen) { rtss.ReleaseOsd(); rtss.Close(); } } catch { }
@@ -4396,12 +5041,12 @@ class OsdRowLine
                 sf.LineAlignment = StringAlignment.Center;
                 sf.Alignment = StringAlignment.Near;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
-                using (SolidBrush tb = new SolidBrush(Color.FromArgb(212, 212, 212)))
+                using (SolidBrush tb = new SolidBrush(Theme.G(212)))
                     g.DrawString(hint, hintFont, tb, new RectangleF(bar.X + S(8), bar.Y, bar.Width - S(12), bar.Height), sf);
                 if (bar.Width > csz.Width + S(40))
                 {
                     sf.Alignment = StringAlignment.Far;
-                    using (SolidBrush cb = new SolidBrush(Color.FromArgb(201, 201, 201)))
+                    using (SolidBrush cb = new SolidBrush(Theme.G(201)))
                         g.DrawString(coord, coordFont, cb, new RectangleF(bar.X, bar.Y, bar.Width - S(8), bar.Height), sf);
                 }
             }
@@ -4416,7 +5061,7 @@ class OsdRowLine
             int o = EdgeOuter, inn = EdgeInner;
             // Big opaque grab bands along all four sides + four corners (must not be Magenta:
             // TransparencyKey pixels are click-through, which previously made thin borders impossible to grab).
-            Color bandCol = Color.FromArgb(34, 34, 34);
+            Color bandCol = Theme.G(34);
             using (SolidBrush band = new SolidBrush(bandCol))
             {
                 g.FillRectangle(band, boxLX - o, boxLY - o, boxW + o * 2, o + inn);                 // top
@@ -4424,14 +5069,14 @@ class OsdRowLine
                 g.FillRectangle(band, boxLX - o, boxLY - o, o + inn, boxH + o * 2);               // left
                 g.FillRectangle(band, boxLX + boxW - inn, boxLY - o, o + inn, boxH + o * 2);     // right
             }
-            using (Pen outer = new Pen(Color.FromArgb(164, 164, 164), S(2.5f)))
+            using (Pen outer = new Pen(Theme.G(164), S(2.5f)))
                 g.DrawRectangle(outer, boxLX - o, boxLY - o, boxW + o * 2, boxH + o * 2);
-            using (Pen inner = new Pen(Color.FromArgb(207, 207, 207), S(1.2f)))
+            using (Pen inner = new Pen(Theme.G(207), S(1.2f)))
                 g.DrawRectangle(inner, boxLX - 1, boxLY - 1, boxW + 2, boxH + 2);
 
             // corner handles
-            using (SolidBrush cb = new SolidBrush(Color.FromArgb(164, 164, 164)))
-            using (SolidBrush dot = new SolidBrush(Color.FromArgb(19, 19, 19)))
+            using (SolidBrush cb = new SolidBrush(Theme.G(164)))
+            using (SolidBrush dot = new SolidBrush(Theme.G(19)))
             {
                 int sz = S(18);
                 int[] cx2 = new int[] { boxLX - o, boxLX + boxW + o - sz, boxLX - o, boxLX + boxW + o - sz };
@@ -4454,7 +5099,7 @@ class OsdRowLine
             // top hint bar (move handle)
             Rectangle bar = new Rectangle(barScreen.X - formBounds.X, barScreen.Y - formBounds.Y, barScreen.Width, barScreen.Height);
             using (SolidBrush bg = new SolidBrush(Color.FromArgb(238, 18, 18, 18))) g.FillRectangle(bg, bar);
-            using (Pen bp = new Pen(Color.FromArgb(202, 202, 202), 1f)) g.DrawRectangle(bp, bar.X, bar.Y, bar.Width - 1, bar.Height - 1);
+            using (Pen bp = new Pen(Theme.G(202), 1f)) g.DrawRectangle(bp, bar.X, bar.Y, bar.Width - 1, bar.Height - 1);
             DrawBarText(g, bar);
         }
     }
@@ -4501,3 +5146,5 @@ class OsdRowLine
         }
     }
 }
+
+

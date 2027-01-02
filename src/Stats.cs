@@ -47,10 +47,32 @@ namespace PerfHud
         public double InstantAvgFps { get { return (Frames > 0 && SumUs > 0) ? 1e6 * Frames / SumUs : 0; } }
         public double AvgFtMs { get { return (Frames > 0) ? SumUs / Frames / 1000.0 : 0; } }
 
+        /// <summary>v2.70: 只统计 [fromFrame, toFrameExclusive) 这些原始帧的 1% / 0.1% Low，用于每秒采样点直接绘制。</summary>
+        public double LowFpsRange(int fromFrame, int toFrameExclusive, double pctPercent)
+        {
+            int n = all.Count;
+            int lo = Math.Max(0, fromFrame);
+            int hi = Math.Min(n, toFrameExclusive);
+            int cnt = hi - lo;
+            if (cnt <= 0) return double.NaN;
+            int[] a = new int[cnt];
+            all.CopyTo(lo, a, 0, cnt);
+            Array.Sort(a);
+            return LowFps(a, pctPercent);
+        }
+
+        /// <summary>v2.77: 0.1% Low 提高敏感度——取最慢 0.1% 帧中最极端的 0.05% 部分，掉帧/瞬时卡顿更明显。</summary>
+        public static double EffectiveLowPct(double pct)
+        {
+            if (pct >= 0.0005 && pct <= 0.0015) return pct * 0.5;
+            return pct;
+        }
+
         public static double LowFps(int[] sortedAsc, double pct)
         {
             int n = sortedAsc.Length;
             if (n == 0) return double.NaN;
+            pct = EffectiveLowPct(pct);
             int k = (int)Math.Ceiling(n * pct / 100.0);
             if (k < 1) k = 1;
             if (k > n) k = n;
@@ -248,6 +270,7 @@ namespace PerfHud
         {
             csvPath = null; jsonPath = null; htmlPath = null;
             if (ses == null || ses.Stats == null || ses.Stats.Frames < 10) return null;
+            string partialDir = null, partialBase = null;
             try
             {
                 Directory.CreateDirectory(reportDir);
@@ -255,7 +278,8 @@ namespace PerfHud
                 double sampleMax = FrameStats.SampleMaxFps(PerformanceReportStore.SmoothSamples(ses.Samples));
                 if (sampleMax > 0) s.MaxFps = sampleMax;
                 string stamp = ses.StartTime.ToString("yyyyMMdd-HHmmss");
-                string baseName = Sanitize(ses.GameName) + "_" + stamp;
+                string baseName = UniqueBaseName(reportDir, Sanitize(ses.GameName) + "_" + stamp);
+                partialDir = reportDir; partialBase = baseName;
                 string txt = Path.Combine(reportDir, baseName + ".txt");
                 StringBuilder sb = new StringBuilder();
                 sb.AppendLine("PerfHUD 帧数统计报告");
@@ -275,19 +299,68 @@ namespace PerfHud
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "最高瞬时帧率      : {0:F1} FPS", s.MaxFps));
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture, ">=33.3ms 帧数     : {0}  ({1:F2}%)", s.Over33, s.Frames > 0 ? 100.0 * s.Over33 / s.Frames : 0));
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture, ">=50ms 卡顿帧数   : {0}  ({1:F2}%)", s.Over50, s.Frames > 0 ? 100.0 * s.Over50 / s.Frames : 0));
-                bool chart = ses.ChartCapture;
+                bool chart = ses.ChartCapture || (ses.Samples != null && ses.Samples.Count > 0); // v3.01: 以实际是否采集到样本为准
                 if (!chart) sb.AppendLine("备注      : 该游戏已关闭图像数据采集（仅记录基础帧率统计）");
                 File.WriteAllText(txt, sb.ToString(), new UTF8Encoding(true));
+                bool ok = true;
                 if (writeCsv && chart)
                 {
                     csvPath = Path.Combine(reportDir, baseName + ".csv");
                     ses.Stats.WriteCsv(csvPath);
+                    if (!File.Exists(csvPath) || new FileInfo(csvPath).Length <= 0) ok = false;
                 }
-                try { PerformanceReportStore.WriteReportFiles(ses, snapshot, reportDir, baseName, out jsonPath, out htmlPath); }
-                catch { }
+                if (ok)
+                {
+                    try { PerformanceReportStore.WriteReportFiles(ses, snapshot, reportDir, baseName, out jsonPath, out htmlPath); }
+                    catch { ok = false; }
+                }
+                if (!ok)
+                {
+                    CleanupPartial(reportDir, baseName);
+                    csvPath = jsonPath = htmlPath = null;
+                    return null;
+                }
                 return txt;
             }
-            catch { return null; }
+            catch
+            {
+                if (partialDir != null && partialBase != null) CleanupPartial(partialDir, partialBase);
+                csvPath = jsonPath = htmlPath = null;
+                return null;
+            }
+        }
+
+        static string UniqueBaseName(string dir, string baseName)
+        {
+            string cand = baseName; int n = 2;
+            while (HasAny(dir, cand)) cand = baseName + "_" + (n++);
+            return cand;
+        }
+
+        static bool HasAny(string dir, string baseName)
+        {
+            try
+            {
+                string[] exts = new string[] { ".json", ".txt", ".csv", ".html" };
+                for (int i = 0; i < exts.Length; i++)
+                    if (File.Exists(Path.Combine(dir, baseName + exts[i]))) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        static void CleanupPartial(string dir, string baseName)
+        {
+            try
+            {
+                string[] exts = new string[] { ".json", ".txt", ".csv", ".html" };
+                for (int i = 0; i < exts.Length; i++)
+                {
+                    string f = Path.Combine(dir, baseName + exts[i]);
+                    try { if (File.Exists(f)) File.Delete(f); } catch { }
+                }
+            }
+            catch { }
         }
     }
 }

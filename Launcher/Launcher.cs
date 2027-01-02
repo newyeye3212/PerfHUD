@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
 namespace PerfHudLauncher
@@ -186,6 +187,14 @@ namespace PerfHudLauncher
             btnLog.Location = new Point(24, 348); btnLog.Size = new Size(120, 34);
             btnLog.Click += delegate { OpenLog(); };
             Controls.Add(btnLog);
+
+            // v2.80: 删除运行日志
+            FlatBtn btnDelLog = new FlatBtn(); btnDelLog.Text = "删除日志";
+            btnDelLog.ForeColor = Color.FromArgb(248, 113, 113);
+            btnDelLog.FlatAppearance.BorderColor = Color.FromArgb(127, 29, 29);
+            btnDelLog.Location = new Point(274, 348); btnDelLog.Size = new Size(120, 34);
+            btnDelLog.Click += delegate { DeleteLog(); };
+            Controls.Add(btnDelLog);
 
             btnRefresh = new FlatBtn(); btnRefresh.Text = "刷新状态";
             btnRefresh.Location = new Point(154, 348); btnRefresh.Size = new Size(110, 34);
@@ -454,6 +463,51 @@ namespace PerfHudLauncher
             catch { return ""; }
         }
 
+        static void AtomicWrite(string path, string text, Encoding enc)
+        {
+            string tmp = path + ".tmp";
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(tmp, text, enc);
+            if (File.Exists(path)) File.Replace(tmp, path, null);
+            else File.Move(tmp, path);
+        }
+
+        static void SignalGracefulExit()
+        {
+            try
+            {
+                using (EventWaitHandle ev = EventWaitHandle.OpenExisting("Local\\PerfHUD_GracefulExit"))
+                {
+                    ev.Set();
+                }
+            }
+            catch { }
+        }
+
+        static void StopOwnProcessGracefully(Process p, bool perfHud)
+        {
+            try
+            {
+                if (p.HasExited) return;
+                if (perfHud)
+                {
+                    // v2.79: 优先请求 PerfHUD 自己优雅退出，让它保存最后一场对局；超时才强制结束
+                    SignalGracefulExit();
+                    if (p.WaitForExit(10000)) return;
+                    try { p.CloseMainWindow(); } catch { }
+                    if (p.WaitForExit(2000)) return;
+                }
+                else
+                {
+                    try { p.CloseMainWindow(); } catch { }
+                    if (p.WaitForExit(2500)) return;
+                }
+                if (!p.HasExited) { p.Kill(); p.WaitForExit(1500); }
+            }
+            catch { }
+        }
+
         void StopProcsUnderDest(string[] names)
         {
             string saved = !string.IsNullOrEmpty(previousDest) ? previousDest : LoadSavedDest();
@@ -472,7 +526,7 @@ namespace PerfHudLauncher
                             if (path.StartsWith(roots[r].TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) { own = true; break; }
                     }
                     if (!own) continue;
-                    try { p.Kill(); p.WaitForExit(1500); } catch { }
+                    StopOwnProcessGracefully(p, string.Equals(name, "PerfHUD", StringComparison.OrdinalIgnoreCase));
                 }
                 DisposeAll(procs);
             }
@@ -573,19 +627,44 @@ namespace PerfHudLauncher
                 text = SafeRead(cfgPath);
                 if (text.Length > 10)
                 {
-                    text = SetJsonString(text, "HWiNFOExe", hwExe);
-                    text = SetJsonString(text, "RtssExe", rtExe);
-                    text = SetJsonBool(text, "AutoStartHWiNFO", true);
-                    text = SetJsonBool(text, "AutoStartRtss", true);
-                    File.WriteAllText(cfgPath, text, new UTF8Encoding(false));
-                    return;
+                    try
+                    {
+                        // v2.79: 解析成对象后再修改并校验，避免正则拼接破坏旧配置 JSON
+                        JavaScriptSerializer ser = new JavaScriptSerializer();
+                        ser.MaxJsonLength = 1 << 22;
+                        Dictionary<string, object> obj = ser.DeserializeObject(text) as Dictionary<string, object>;
+                        if (obj != null)
+                        {
+                            obj["HWiNFOExe"] = hwExe;
+                            obj["RtssExe"] = rtExe;
+                            obj["AutoStartHWiNFO"] = true;
+                            obj["AutoStartRtss"] = true;
+                            string json = ser.Serialize(obj);
+                            Dictionary<string, object> check = ser.DeserializeObject(json) as Dictionary<string, object>;
+                            if (check != null && check.ContainsKey("HWiNFOExe") && check.ContainsKey("AutoStartRtss"))
+                            {
+                                AtomicWrite(cfgPath, json, new UTF8Encoding(false));
+                                return;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // 损坏的旧配置先备份，绝不静默丢弃
+                        try
+                        {
+                            string bak = cfgPath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".bak";
+                            File.Copy(cfgPath, bak, true);
+                        }
+                        catch { }
+                    }
                 }
             }
             string tpl = Path.Combine(srcDir, "config.template.json");
             if (!File.Exists(tpl)) tpl = Path.Combine(dest, "config.template.json");
             text = File.ReadAllText(tpl);
             text = text.Replace("\"{{HW}}\"", JsonQuote(hwExe)).Replace("\"{{RTSS}}\"", JsonQuote(rtExe));
-            File.WriteAllText(cfgPath, text, new UTF8Encoding(false));
+            AtomicWrite(cfgPath, text, new UTF8Encoding(false));
         }
 
         static string JsonQuote(string s)
@@ -666,7 +745,7 @@ namespace PerfHudLauncher
                 "SensorsFontFace=Segoe UI\r\n" +
                 "SensorsFontHeight=17\r\n" +
                 "SensorInterval=1000\r\n" +
-                "SnapshotPolling=1\r\n" +
+                "SnapshotPolling=0\r\n" +
                 "SensorsOnly=1\r\n" +
                 "SensorsSM=1\r\n" +
                 "OpenSystemSummary=0\r\n" +
@@ -677,7 +756,7 @@ namespace PerfHudLauncher
                 "ShowWelcomeAndProgress=0\r\n";
             PatchIniSettings(iniPath, def,
                 new string[] { "SensorsOnly", "SensorsSM", "SensorInterval", "SnapshotPolling", "OpenSystemSummary", "OpenSensors", "MinimalizeMainWnd", "MinimalizeSensors", "MinimalizeSensorsClose", "ShowWelcomeAndProgress", "AutoUpdate", "AutoUpdateBetaDisable" },
-                new string[] { "1", "1", "1000", "1", "0", "1", "1", "1", "1", "0", "0", "1" });
+                new string[] { "1", "1", "1000", "0", "0", "1", "1", "1", "1", "0", "0", "1" });
         }
 
         static void EnsureRtssConfig(string cfgPath)
@@ -756,11 +835,9 @@ namespace PerfHudLauncher
         {
             List<Process> procs = FindProcs("PerfHUD");
             foreach (Process p in procs)
-            {
-                try { p.Kill(); p.WaitForExit(1500); } catch { }
-            }
+                StopOwnProcessGracefully(p, true);
             DisposeAll(procs);
-            AppendLog("已停止 PerfHUD（HWiNFO / RTSS 保持运行）。");
+            AppendLog("已停止 PerfHUD（已先请求保存并优雅退出；HWiNFO / RTSS 保持运行）。");
             RefreshStatus();
         }
 
@@ -781,10 +858,28 @@ namespace PerfHudLauncher
             try { Process.Start("notepad.exe", "\"" + logPath + "\""); } catch { }
         }
 
+        void DeleteLog()
+        {
+            string logPath = Path.Combine(dest, "PerfHUD\\perfhud.log");
+            if (!File.Exists(logPath)) { AppendLog("还没有运行日志可删除。"); return; }
+            if (MessageBox.Show("确定删除 PerfHUD 运行日志吗？\r\n" + logPath, "删除日志",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            try
+            {
+                File.Delete(logPath);
+                AppendLog("运行日志已删除：" + logPath);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("删除日志失败：" + ex.Message);
+                MessageBox.Show("删除日志失败：\r\n" + ex.Message, "PerfHUD 启动台", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
         void DoUninstall()
         {
-            if (MessageBox.Show("确定卸载 PerfHUD 吗？\r\n会停止安装目录下的 PerfHUD / HWiNFO / RTSS，并删除 " + dest + " 和开机自启项。", "卸载确认",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            if (MessageBox.Show("确定卸载 PerfHUD 吗？\r\n会优雅停止安装目录下的 PerfHUD / HWiNFO / RTSS，并只删除 " + dest + " 下 PerfHUD、HWiNFO、RTSS 三个子目录及安装文件；目录里的其他文件不会删除。",
+                "卸载确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             busy = true;
             try
             {
@@ -809,11 +904,35 @@ namespace PerfHudLauncher
                 catch { }
                 string lnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "PerfHUD.lnk");
                 try { if (File.Exists(lnk)) File.Delete(lnk); } catch { }
+                // v2.79: 绝不递归删除整个安装目录，只删除 PerfHUD 自己部署的目录/文件，避免误删用户同目录其他文件
                 if (Directory.Exists(dest) && !srcDir.Equals(dest, StringComparison.OrdinalIgnoreCase))
                 {
-                    try { Directory.Delete(dest, true); } catch { }
+                    foreach (string sub in new string[] { "PerfHUD", "HWiNFO", "RTSS" })
+                    {
+                        try
+                        {
+                            string sp = Path.Combine(dest, sub);
+                            if (Directory.Exists(sp)) Directory.Delete(sp, true);
+                        }
+                        catch { }
+                    }
+                    foreach (string doc in new string[] { "README_完整版.txt", "config.template.json", "uninstall.ps1", "卸载.cmd", "install.ps1", "安装.cmd",
+                        Path.GetFileName(Application.ExecutablePath), "PerfHUDLauncher.exe" })
+                    {
+                        try
+                        {
+                            string fp = Path.Combine(dest, doc);
+                            if (File.Exists(fp)) File.Delete(fp);
+                        }
+                        catch { }
+                    }
+                    try
+                    {
+                        if (Directory.Exists(dest) && Directory.GetFileSystemEntries(dest).Length == 0) Directory.Delete(dest, false);
+                    }
+                    catch { }
                 }
-                AppendLog("卸载完成。");
+                AppendLog("卸载完成（仅删除 PerfHUD 相关文件，安装目录中的其他文件已保留）。");
             }
             catch (Exception ex) { AppendLog("卸载时出现问题：" + ex.Message); }
             finally { busy = false; RefreshStatus(); }

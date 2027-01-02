@@ -2,9 +2,19 @@
 
 **PerfHUD** 是一款面向 Windows 的游戏性能监控与 OSD（屏幕叠加显示）工具。它通过 RTSS 共享内存把实时帧率、帧时间曲线与硬件状态直接叠加到游戏画面，同时记录对局性能报告、释放内存并完成一键净机。
 
-界面采用黑白主题与 Windows 原生窗口风格，常驻托盘、不抢焦点，尽量做到后台静默运行，不影响游戏操作。
+界面支持 **Thermal HUD**（深海军蓝背景、青色 / 橙色 / 紫色高亮卡片）与经典黑白两种风格，可在「设置 → 界面风格」中即时切换；窗口采用 Windows 原生窗口样式，常驻托盘、不抢焦点，尽量做到后台静默运行，不影响游戏操作。
 
-当前版本：**v2.67**
+当前版本：**v3.16**
+
+> v2.69–v2.71：性能报告曲线保留 1 Hz 原始采样，1% Low / 0.1% Low 改为按每秒原始帧时间统计，并新增可选的「报告曲线平滑」。
+>
+> v2.72–v3.13：报告页加载、切换、裁切另存与时间分段重算优化；深色弹窗与删除反馈；磁盘监控可关闭、全采集完成后统一绘图；Thermal HUD / 经典黑白两种界面风格；CPU 按 AMD CCD / Intel 大小核分类显示；OSD 平滑 FT 曲线叠加层与一键净机稳定性修复。
+>
+> v3.14：新增 HWiNFO 读取频率设置（1000 / 500 / 250 ms，保持 `SnapshotPolling=0`），降低 HWiNFO 后台 CPU 占用。
+>
+> v3.15：修复跨机器 OSD 对齐与 FT 曲线遮挡，改用 RTSS 实际字体度量计算叠加层位置。
+>
+> v3.16：无游戏会话空闲时定时静默回收工作集，降低长期挂后台的内存占用。
 
 
 
@@ -300,6 +310,8 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
   /r:HidSharp.dll /r:LibreHardwareMonitorLib.dll `
   src\*.cs
 ```
+
+> `HidSharp.dll`、`LibreHardwareMonitorLib.dll` 以及 HWiNFO64 / RTSS 属于第三方组件，不放入本源码仓库；构建前请从 NuGet 或完整分发包获取并放到项目根目录。`Launcher\Launcher.cs` 是完整版图形启动台源码，使用 .NET Framework 4.x `csc.exe` 单独编译。
 
 
 

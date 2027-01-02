@@ -207,8 +207,8 @@ namespace PerfHud
                         string label = pl.Label ?? "";
                         string value = pl.Value ?? "";
                         float ly = padY + i * lh;
-                        Color lc = HexColor(pl.LabelColorHex, Color.FromArgb(180, 180, 180));
-                        Color vc = HexColor(pl.ColorHex, Color.FromArgb(237, 237, 237));
+                        Color lc = HexColor(pl.LabelColorHex, Theme.G(180));
+                        Color vc = HexColor(pl.ColorHex, Theme.G(237));
                         // hex colors already carry the configured opacity in their alpha channel; desktop overlay uses the legibility floor instead
                         int ta = (int)(255f * vis);
                         lc = Color.FromArgb(ta, lc.R, lc.G, lc.B);
@@ -254,7 +254,7 @@ namespace PerfHud
                     float gy = padY + graphRow * lh;
                     float gw = Math.Max(8, graphCols) * cw;
                     float gh = graphRows * lh;
-                    Color gcol = HexColor(graphRow < rows.Count ? rows[graphRow].ColorHex : "9CF06E", Color.FromArgb(200, 200, 200));
+                    Color gcol = HexColor(graphRow < rows.Count ? rows[graphRow].ColorHex : "9CF06E", Theme.G(200));
                     float gop = Math.Max(0.08f, Math.Min(1f, vis));
                     SmoothGraphRenderer.Draw(g, new RectangleF(gx, gy, gw, gh), samples, count, Math.Max(5f, maxMs),
                         Color.FromArgb(255, gcol.R, gcol.G, gcol.B), gop);

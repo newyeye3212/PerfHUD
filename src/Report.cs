@@ -14,6 +14,7 @@ namespace PerfHud
         public double T;             // seconds since session start
         public double Fps;
         public double FrameMs;
+        public double Low1Fps = -1, Low01Fps = -1;   // v2.70: 本秒原始帧时间直接统计的 1% / 0.1% Low（非 60/120 秒滚动）
         public double CpuLoad = -1, CpuTemp = -1, CpuClock = -1, CpuPower = -1, CpuVoltage = -1, CpuFan = -1;
         public double CpuCcd0Clock = -1, CpuCcd1Clock = -1; // v2.30: AMD 双 CCD 平均频率（单 CCD 时不拆分，均为 -1）
         public double CpuPClock = -1, CpuEClock = -1, CpuLpeClock = -1; // v2.30: Intel 大小核 / LPE 能效核平均频率（无该类核心为 -1）
@@ -239,6 +240,7 @@ namespace PerfHud
         {
             ReportSample c = new ReportSample();
             c.T = s.T; c.Fps = s.Fps; c.FrameMs = s.FrameMs;
+            c.Low1Fps = s.Low1Fps; c.Low01Fps = s.Low01Fps;
             c.CpuLoad = s.CpuLoad; c.CpuTemp = s.CpuTemp; c.CpuClock = s.CpuClock; c.CpuPower = s.CpuPower; c.CpuVoltage = s.CpuVoltage; c.CpuFan = s.CpuFan;
             c.CpuCcd0Clock = s.CpuCcd0Clock; c.CpuCcd1Clock = s.CpuCcd1Clock; c.CpuPClock = s.CpuPClock; c.CpuEClock = s.CpuEClock; c.CpuLpeClock = s.CpuLpeClock;
             c.GpuLoad = s.GpuLoad; c.GpuD3DLoad = s.GpuD3DLoad; c.GpuTemp = s.GpuTemp; c.GpuHot = s.GpuHot; c.GpuClock = s.GpuClock;
@@ -326,13 +328,12 @@ namespace PerfHud
             }
         }
 
-        /// <summary>v2.49: 1Hz 采样做 5 秒居中滑动平均，FPS 与硬件指标曲线统一降抖动；原始帧统计不变。</summary>
+        /// <summary>v2.69: FPS 曲线保留原始 1Hz 采样（不再做 5 秒滑动平均），避免短对局掉帧/回升被抹平；硬件指标仍统一降抖动，原始帧统计不变。</summary>
         public static List<ReportSample> SmoothSamples(List<ReportSample> src)
         {
             List<ReportSample> dst = new List<ReportSample>();
             if (src == null) return dst;
             for (int i = 0; i < src.Count; i++) dst.Add(src[i] != null ? CloneSample(src[i]) : new ReportSample());
-            SmoothFpsInPlace(dst);
             SmoothHardwareInPlace(dst);
             return dst;
         }
@@ -340,7 +341,7 @@ namespace PerfHud
         public static void EnsureSmoothed(SessionReport r)
         {
             if (r == null || r.Samples == null || r.Samples.Count == 0) return;
-            if (!r.FpsSmoothed) { SmoothFpsInPlace(r.Samples); r.FpsSmoothed = true; }
+            // v2.69: 不再补做 FPS 平滑；旧报告已经写入的平滑数据保持原样
             if (!r.MetricsSmoothed) { SmoothHardwareInPlace(r.Samples); r.MetricsSmoothed = true; }
         }
 
@@ -360,13 +361,13 @@ namespace PerfHud
             r.RamTotalMb = snap != null && Valid(snap.RamTotalMb) ? snap.RamTotalMb : 0;
             r.VramTotalMb = snap != null && Valid(snap.GpuVramTotalMb) ? snap.GpuVramTotalMb : 0;
             r.Live = live;
-            r.NoChartData = !ses.ChartCapture;
+            r.NoChartData = !(ses.ChartCapture || (samples != null && samples.Count > 0)); // v3.01: 已采集到的样本不因中途关闭采样而丢弃
             r.Samples = samples ?? new List<ReportSample>();
 
             if (!live)
             {
                 r.Samples = SmoothSamples(r.Samples);
-                r.FpsSmoothed = true;
+                r.FpsSmoothed = false; // v2.69: FPS 保留 1Hz 原始采样
                 r.MetricsSmoothed = true;
                 StatsSummary st = ses.Stats.Summarize();
                 double sampleMax = FrameStats.SampleMaxFps(r.Samples);
@@ -410,6 +411,7 @@ namespace PerfHud
         {
             int n = sorted.Count;
             if (n == 0) return 0;
+            pct = FrameStats.EffectiveLowPct(pct);
             int k = (int)Math.Ceiling(n * pct);
             if (k < 1) k = 1;
             if (k > n) k = n;
@@ -439,7 +441,7 @@ namespace PerfHud
                 SessionReport r = NewSerializer().Deserialize<SessionReport>(json);
                 if (r == null) return null;
                 if (r.Samples == null) r.Samples = new List<ReportSample>();
-                // v2.48: 旧报告读取时做 5 秒滑动平均，降低曲线抖动敏感度
+                // v2.69: 旧报告兼容修补；FPS 不再补做 5 秒滑动平均
                 EnsureSmoothed(r);
                 // v2.47: 最高帧率按 1 秒样本取最大值，消除开头几千帧的假峰值
                 double sampleMax = FrameStats.SampleMaxFps(r.Samples);
@@ -460,11 +462,34 @@ namespace PerfHud
         }
 
         /// <summary>v2.23: deep-clone a report (trimmed segments / favorite snapshots).</summary>
+        /// <summary>v2.72: copy report header fields only, leaving Samples empty.</summary>
+        static SessionReport CopyReportMeta(SessionReport src)
+        {
+            SessionReport r = new SessionReport();
+            r.GameName = src.GameName; r.Pid = src.Pid; r.StartTime = src.StartTime; r.EndTime = src.EndTime;
+            r.DurationSeconds = src.DurationSeconds; r.ResolutionX = src.ResolutionX; r.ResolutionY = src.ResolutionY;
+            r.CpuName = src.CpuName; r.GpuName = src.GpuName; r.CpuCores = src.CpuCores; r.CpuThreads = src.CpuThreads;
+            r.RamTotalMb = src.RamTotalMb; r.VramTotalMb = src.VramTotalMb;
+            r.Frames = src.Frames; r.AvgFps = src.AvgFps; r.MaxFps = src.MaxFps; r.MinFps = src.MinFps;
+            r.Low1Fps = src.Low1Fps; r.Low01Fps = src.Low01Fps; r.AvgFtMs = src.AvgFtMs; r.MaxFtMs = src.MaxFtMs;
+            r.Over33 = src.Over33; r.Over50 = src.Over50; r.Live = src.Live; r.NoChartData = src.NoChartData;
+            r.Trimmed = src.Trimmed; r.TrimStartSeconds = src.TrimStartSeconds; r.TrimEndSeconds = src.TrimEndSeconds;
+            r.OriginalDurationSeconds = src.OriginalDurationSeconds; r.FpsSmoothed = src.FpsSmoothed; r.MetricsSmoothed = src.MetricsSmoothed;
+            r.Samples = new List<ReportSample>();
+            return r;
+        }
+
         public static SessionReport CloneReport(SessionReport src)
         {
             if (src == null) return null;
-            SessionReport r = NewSerializer().Deserialize<SessionReport>(NewSerializer().Serialize(src));
-            if (r != null && r.Samples == null) r.Samples = new List<ReportSample>();
+            // v2.72: direct field copy instead of full JSON serialize/deserialize round trip
+            SessionReport r = CopyReportMeta(src);
+            if (src.Samples != null && src.Samples.Count > 0)
+            {
+                List<ReportSample> list = new List<ReportSample>(src.Samples.Count);
+                for (int i = 0; i < src.Samples.Count; i++) if (src.Samples[i] != null) list.Add(CloneSample(src.Samples[i]));
+                r.Samples = list;
+            }
             return r;
         }
 
@@ -475,13 +500,13 @@ namespace PerfHud
             int n = src.Samples.Count;
             a = Math.Max(0, Math.Min(n - 1, a));
             b = Math.Max(a, Math.Min(n - 1, b));
-            SessionReport r = CloneReport(src);
-            r.Samples = new List<ReportSample>();
+            SessionReport r = CopyReportMeta(src); // v2.72: avoid cloning all samples only to discard them
+            r.Samples = new List<ReportSample>(b - a + 1);
             double t0 = src.Samples[a].T;
             double t1 = src.Samples[b].T;
             for (int i = a; i <= b; i++)
             {
-                ReportSample s = NewSerializer().Deserialize<ReportSample>(NewSerializer().Serialize(src.Samples[i]));
+                ReportSample s = CloneSample(src.Samples[i]);
                 s.T = Math.Max(0, s.T - t0);
                 r.Samples.Add(s);
             }
@@ -567,21 +592,19 @@ namespace PerfHud
         public static void WriteReportFiles(GameSession ses, Snapshot snap, string reportDir, string baseName, out string jsonPath, out string htmlPath)
         {
             jsonPath = null; htmlPath = null;
-            try
+            Directory.CreateDirectory(reportDir);
+            bool chart = ses.ChartCapture || (ses.Samples != null && ses.Samples.Count > 0); // v3.01: 对局中开关过采样时，保留实际已采集的样本
+            List<ReportSample> samples = chart ? new List<ReportSample>(ses.Samples) : new List<ReportSample>();
+            SessionReport r = FromSession(ses, snap, false, samples);
+            jsonPath = Path.Combine(reportDir, baseName + ".json");
+            WriteJson(r, jsonPath);
+            if (chart)
             {
-                Directory.CreateDirectory(reportDir);
-                bool chart = ses.ChartCapture;
-                List<ReportSample> samples = chart ? new List<ReportSample>(ses.Samples) : new List<ReportSample>();
-                SessionReport r = FromSession(ses, snap, false, samples);
-                jsonPath = Path.Combine(reportDir, baseName + ".json");
-                WriteJson(r, jsonPath);
-                if (chart)
-                {
-                    htmlPath = Path.Combine(reportDir, baseName + ".html");
-                    WriteHtml(r, htmlPath);
-                }
+                htmlPath = Path.Combine(reportDir, baseName + ".html");
+                WriteHtml(r, htmlPath);
             }
-            catch { }
+            if (!File.Exists(jsonPath) || new FileInfo(jsonPath).Length <= 0) throw new IOException("report json not written");
+            if (chart && (string.IsNullOrEmpty(htmlPath) || !File.Exists(htmlPath) || new FileInfo(htmlPath).Length <= 0)) throw new IOException("report html not written");
         }
 
         static string H(string s)
@@ -648,47 +671,63 @@ namespace PerfHud
             sb.AppendLine("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
             sb.AppendLine("<title>PerfHUD 性能报告 - " + H(r.GameName) + "</title>");
             sb.AppendLine("<style>");
-            sb.AppendLine("*{box-sizing:border-box}body{margin:0;background:#080d16;color:#e7eef8;font-family:'Microsoft YaHei UI','Segoe UI',sans-serif;font-size:14px}");
-            sb.AppendLine(".wrap{max-width:1360px;margin:0 auto;padding:20px 24px 46px}");
-            sb.AppendLine(".top{display:flex;align-items:center;gap:14px;padding:6px 0 16px;border-bottom:1px solid #1d2c43}");
-            sb.AppendLine(".logo{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#38cfff,#7b6cff);display:flex;align-items:center;justify-content:center;font-weight:800;color:#07101d;font-size:22px}");
-            sb.AppendLine(".brand b{font-size:18px;letter-spacing:.5px}.brand span{display:block;color:#7d93b4;font-size:12px;margin-top:2px}");
-            sb.AppendLine(".game{margin-left:24px;flex:1;min-width:0}.game b{font-size:20px}.game small{display:block;color:#8ba0be;margin-top:4px;font-size:12px}");
-            sb.AppendLine(".badge{padding:5px 12px;border-radius:999px;background:#102238;border:1px solid #25476b;color:#38cfff;font-size:12px}");
-            sb.AppendLine(".cards{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-top:16px}");
-            sb.AppendLine(".card{background:linear-gradient(180deg,#131e30,#0f1828);border:1px solid #20324c;border-radius:12px;padding:14px 16px}");
-            sb.AppendLine(".sum .lb{font-size:12px;color:#8ba0be}.sum .val{font-size:36px;font-weight:700;color:#34e3a5;line-height:1.2;margin-top:5px;font-variant-numeric:tabular-nums}.sum .sub{font-size:11px;color:#6f87a8;margin-top:2px}");
-            sb.AppendLine("h2{font-size:15px;margin:24px 0 10px;color:#dbe7f7;font-weight:600;display:flex;align-items:center;gap:8px}h2:before{content:'';width:3px;height:15px;background:linear-gradient(#38cfff,#7b6cff);border-radius:2px}");
-            sb.AppendLine(".hw{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}");
-            sb.AppendLine(".hwc{padding:12px 14px;min-height:178px}.hwc .name{font-size:13px;color:#c8d6ea;text-align:center;margin-bottom:4px}.subname{font-size:11px;color:#748aa9;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:4px}");
-            sb.AppendLine(".rings{display:flex;justify-content:center;gap:14px}.ringbox{text-align:center;flex:1}.ringwrap{position:relative;width:96px;height:96px;margin:0 auto}.ringwrap svg{width:100%;height:100%}.ringtxt{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}.ringtxt b{font-size:20px;line-height:1.1}.ringtxt small{font-size:10px;color:#8ba0be}.ringcap{font-size:11px;color:#8ba0be;margin-top:3px}");
-            sb.AppendLine(".charts{display:grid;gap:12px}.chartcard{padding:12px 16px 12px}.chead{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.chartcard select{background:#0b1524;color:#e7eef8;border:1px solid #29435f;border-radius:8px;padding:6px 10px;font-size:13px;outline:none}.legend{margin-left:auto;display:flex;gap:16px;font-size:12px;color:#91a7c4}.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}.legend b{color:#e7eef8;font-weight:500}");
-            sb.AppendLine(".canvasbox{position:relative;height:170px;margin-top:6px}.canvasbox canvas{width:100%;height:100%;display:block}.tip{position:absolute;pointer-events:none;background:#0d1727;border:1px solid #2c4a6b;border-radius:8px;padding:7px 10px;font-size:12px;color:#dce8f7;display:none;white-space:nowrap;z-index:5;box-shadow:0 8px 24px #0008}");
-            sb.AppendLine(".details{display:grid;grid-template-columns:1fr 1fr;gap:12px}.dcard{padding:14px 16px}.dtitle{font-size:14px;font-weight:600;margin-bottom:2px}.dsub{font-size:11px;color:#7890ae;margin-bottom:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}");
-            sb.AppendLine(".grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.tile{background:#0c1625;border:1px solid #1c2d44;border-radius:8px;padding:8px 10px}.tile .l{font-size:11px;color:#859bb9}.tile .v{font-size:17px;font-weight:600;margin-top:3px;font-variant-numeric:tabular-nums}.tile .m{font-size:10px;color:#6f87a8;margin-top:1px}");
-            sb.AppendLine(".meta{font-size:12px;color:#93a8c5;line-height:1.9}.meta b{color:#e7eef8;font-weight:500}");
+            sb.AppendLine("*{box-sizing:border-box}html{color-scheme:dark}");
+            sb.AppendLine("body{margin:0;background:radial-gradient(1100px 520px at 50% -160px,rgba(56,189,248,.12),transparent 62%),#070c15;color:#e8eff9;font-family:'Microsoft YaHei UI','Segoe UI',sans-serif;font-size:14px;-webkit-font-smoothing:antialiased}");
+            sb.AppendLine(".wrap{max-width:1320px;margin:0 auto;padding:24px 24px 48px}");
+            sb.AppendLine(".top{display:flex;align-items:center;gap:14px;padding:6px 0 18px;border-bottom:1px solid rgba(80,112,150,.28)}");
+            sb.AppendLine(".logo{width:40px;height:40px;flex:none;border-radius:11px;background:linear-gradient(135deg,#38cfff,#7b6cff);display:flex;align-items:center;justify-content:center;font-weight:800;color:#07101d;font-size:22px;box-shadow:0 8px 24px rgba(56,189,248,.22)}");
+            sb.AppendLine(".brand{flex:none}.brand b{font-size:18px;letter-spacing:.4px}.brand span{display:block;color:#7d93b4;font-size:12px;margin-top:3px;white-space:nowrap}");
+            sb.AppendLine(".game{margin-left:20px;flex:1;min-width:0}.game b{display:block;font-size:21px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.game small{display:block;color:#8ba0be;margin-top:5px;font-size:12px;line-height:1.5}.game small .mi{display:inline-block;white-space:nowrap;margin-right:12px}");
+            sb.AppendLine(".badge{flex:none;padding:6px 12px;border-radius:999px;background:rgba(16,34,56,.85);border:1px solid #25476b;color:#38cfff;font-size:12px;white-space:nowrap}");
+            sb.AppendLine(".notice{display:inline-block;margin-top:12px;padding:7px 12px;border-radius:8px;background:#0d1b2d;border:1px solid #1f3652;color:#8fb3d9;font-size:12px;line-height:1.5}");
+            sb.AppendLine(".cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-top:16px}");
+            sb.AppendLine(".card{background:linear-gradient(180deg,rgba(20,32,50,.96),rgba(14,23,38,.96));border:1px solid rgba(72,105,145,.36);border-radius:14px;padding:14px 16px;box-shadow:0 10px 30px rgba(0,0,0,.16)}");
+            sb.AppendLine(".sum{position:relative;overflow:hidden;padding-top:16px}.sum:before{content:'';position:absolute;left:0;top:0;right:0;height:2px;background:var(--accent,#38bdf8);opacity:.75}");
+            sb.AppendLine(".sum .lb{font-size:12px;color:#8ba0be;letter-spacing:.2px}.sum .val{font-size:36px;font-weight:700;color:var(--accent,#38bdf8);line-height:1.15;margin-top:6px;font-variant-numeric:tabular-nums;letter-spacing:-.5px}.sum .sub{font-size:11px;color:#6f87a8;margin-top:4px}");
+            sb.AppendLine(".sum.avg{--accent:#38bdf8}.sum.max{--accent:#34e3a5}.sum.min{--accent:#f5b942}.sum.low1{--accent:#facc15}.sum.low01{--accent:#f472b6}");
+            sb.AppendLine("h2{font-size:15px;margin:26px 0 11px;color:#dbe7f7;font-weight:600;display:flex;align-items:center;gap:8px}h2:before{content:'';width:3px;height:15px;background:linear-gradient(#38cfff,#7b6cff);border-radius:2px}");
+            sb.AppendLine(".hw{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}");
+            sb.AppendLine(".hwc{padding:13px 12px;min-height:184px;display:flex;flex-direction:column;justify-content:center}.hwc .name{font-size:13px;color:#c8d6ea;text-align:center;margin-bottom:6px;font-weight:600}");
+            sb.AppendLine(".subname{font-size:11px;color:#748aa9;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:8px}");
+            sb.AppendLine(".rings{display:flex;justify-content:center;gap:10px}.ringbox{text-align:center;flex:1;min-width:0;max-width:150px}.ringwrap{position:relative;width:96px;height:96px;margin:0 auto}.ringwrap svg{width:100%;height:100%;display:block;filter:drop-shadow(0 0 8px rgba(56,189,248,.10))}.ringtxt{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}.ringtxt b{font-size:20px;line-height:1.1;font-variant-numeric:tabular-nums}.ringtxt small{font-size:10px;color:#8ba0be;margin-top:1px}.ringcap{font-size:11px;color:#8ba0be;margin-top:4px}");
+            sb.AppendLine(".charts{display:grid;gap:12px}.chartcard{padding:12px 16px 12px}.chead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:32px}");
+            sb.AppendLine(".chartcard select{appearance:none;-webkit-appearance:none;background:#0b1524 url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238ba0be' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\") no-repeat right 11px center;color:#e7eef8;border:1px solid #29435f;border-radius:8px;padding:6px 30px 6px 11px;font-size:13px;outline:none;min-width:142px;max-width:220px;cursor:pointer;transition:border-color .15s,background-color .15s}");
+            sb.AppendLine(".chartcard select:hover{border-color:#3b6290;background-color:#0e1a2b}.chartcard select:focus-visible{border-color:#38cfff;box-shadow:0 0 0 2px rgba(56,207,255,.18)}");
+            sb.AppendLine(".legend{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#91a7c4}");
+            sb.AppendLine(".legend span{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;background:rgba(10,20,34,.65);border:1px solid rgba(54,80,112,.35);white-space:nowrap}.legend i{display:inline-block;width:8px;height:8px;border-radius:2px;flex:none}.legend b{color:#e7eef8;font-weight:600;font-variant-numeric:tabular-nums}");
+            sb.AppendLine(".canvasbox{position:relative;height:176px;margin-top:8px}.canvasbox canvas{width:100%;height:100%;display:block}.tip{position:absolute;pointer-events:none;background:rgba(13,23,39,.96);border:1px solid #2c4a6b;border-radius:8px;padding:7px 10px;font-size:12px;color:#dce8f7;display:none;white-space:nowrap;z-index:5;box-shadow:0 8px 24px rgba(0,0,0,.45)}");
+            sb.AppendLine(".details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.dcard{padding:14px 16px;min-width:0}.dtitle{font-size:14px;font-weight:600;margin-bottom:3px}.dsub{font-size:11px;color:#7890ae;margin-bottom:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}");
+            sb.AppendLine(".grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.tile{background:rgba(10,20,35,.72);border:1px solid rgba(48,72,102,.50);border-radius:9px;padding:9px 11px;min-width:0}.tile .l{font-size:11px;color:#859bb9}.tile .v{font-size:17px;font-weight:650;margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap}.tile .m{font-size:10px;color:#6f87a8;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}");
+            sb.AppendLine(".tile.wide{grid-column:1/-1;display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:12px}.tile.wide .l{grid-column:1}.tile.wide .v{grid-column:2;grid-row:1;margin-top:0}.tile.wide .m{grid-column:1/-1}");
+            sb.AppendLine(".meta-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}.kv{background:rgba(10,20,35,.72);border:1px solid rgba(48,72,102,.50);border-radius:9px;padding:9px 11px;min-width:0}.kv .k{font-size:10.5px;color:#7f95b3;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.kv .v{font-size:14px;font-weight:600;color:#e7eef8;margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}");
+            sb.AppendLine(".foot{margin-top:22px;padding-top:14px;border-top:1px solid rgba(54,80,112,.28);color:#5f7695;font-size:11px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}");
+            sb.AppendLine("@media(max-width:1100px){.cards{grid-template-columns:repeat(3,minmax(0,1fr))}.meta-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}");
+            sb.AppendLine("@media(max-width:900px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.hw{grid-template-columns:repeat(2,minmax(0,1fr))}.details{grid-template-columns:1fr}.top{flex-wrap:wrap}.game{flex:1 1 100%;order:3;margin-left:0}.badge{margin-left:auto}}");
+            sb.AppendLine("@media(max-width:600px){.wrap{padding:16px 12px 32px}.top{gap:10px;padding-bottom:14px}.logo{width:36px;height:36px;border-radius:9px;font-size:19px}.brand b{font-size:16px}.brand span{font-size:11px}.game b{font-size:18px}.cards{gap:8px}.card{padding:12px;border-radius:12px}.sum .val{font-size:27px}.sum .sub{font-size:10px}.hw{gap:8px}.hwc{min-height:0;padding:12px 6px}.hwc .name{margin-bottom:4px}.rings{gap:2px}.ringwrap{width:68px;height:68px}.ringtxt b{font-size:15px}.ringtxt small{font-size:10px}.ringcap{font-size:10px}.subname{font-size:10px;margin-top:5px}.chartcard{padding:12px}.chead{gap:8px}.chartcard select{min-width:130px}.legend{margin-left:0;font-size:11px}.canvasbox{height:150px}.dcard{padding:12px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.meta-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tile .v{font-size:15px}.tile.wide{grid-column:1/-1}}");
             sb.AppendLine("@media(max-width:900px){.cards,.hw{grid-template-columns:repeat(2,1fr)}.details{grid-template-columns:1fr}}");
             sb.AppendLine("</style></head><body><div class=\"wrap\">");
             sb.AppendLine("<div class=\"top\"><div class=\"logo\">P</div><div class=\"brand\"><b>PerfHUD</b><span>性能报告 · RTSS + HWiNFO</span></div>" +
-                "<div class=\"game\"><b>" + H(r.GameName) + "</b><small>开始 " + r.StartTime.ToString("yyyy-MM-dd HH:mm:ss") + "　·　结束 " + r.EndTime.ToString("yyyy-MM-dd HH:mm:ss") +
-                "　·　时长 " + DurationText(r.DurationSeconds) + "　·　" + (r.ResolutionX > 0 ? (r.ResolutionX + " × " + r.ResolutionY) : "分辨率未记录") + "</small></div>" +
+                "<div class=\"game\"><b title=\"" + H(r.GameName) + "\">" + H(r.GameName) + "</b><small><span class=\"mi\">开始 " + r.StartTime.ToString("yyyy-MM-dd HH:mm:ss") + "</span><span class=\"mi\">结束 " + r.EndTime.ToString("yyyy-MM-dd HH:mm:ss") +
+                "</span><span class=\"mi\">时长 " + DurationText(r.DurationSeconds) + "</span><span class=\"mi\">" + (r.ResolutionX > 0 ? (r.ResolutionX + " × " + r.ResolutionY) : "分辨率未记录") + "</span></small></div>" +
                 "<div class=\"badge\">" + (r.Live ? "实时采集" : (r.Trimmed ? "裁切片段" : "已完成")) + "</div></div>");
-            if (r.Trimmed) sb.AppendLine("<div class=\"badge\" style=\"margin-top:12px\">裁切片段 · 原报告 " + DurationText(r.OriginalDurationSeconds) + " 中的 " + DurationText(r.TrimStartSeconds) + " – " + DurationText(r.TrimEndSeconds) + "</div>");
-            if (r.NoChartData) sb.AppendLine("<div class=\"badge\" style=\"margin-top:12px\">该游戏已关闭图像数据采集 · 仅记录基础帧率统计，无每秒曲线/硬件图表</div>");
+            if (r.Trimmed) sb.AppendLine("<div class=\"notice\">裁切片段 · 原报告 " + DurationText(r.OriginalDurationSeconds) + " 中的 " + DurationText(r.TrimStartSeconds) + " – " + DurationText(r.TrimEndSeconds) + "</div>");
+            if (r.NoChartData) sb.AppendLine("<div class=\"notice\">该游戏已关闭图像数据采集 · 仅记录基础帧率统计，无每秒曲线/硬件图表</div>");
 
             sb.AppendLine("<div class=\"cards\">");
-            Sbc(sb, "平均帧率 AVG", F(r.AvgFps, "F1"), "平均帧时间 " + F(r.AvgFtMs, "F2") + " ms");
-            Sbc(sb, "最大值 MAX", F(r.MaxFps, "F0"), "最高瞬时帧率");
-            Sbc(sb, "最小值 MIN", F(r.MinFps, "F0"), "最低瞬时帧率");
-            Sbc(sb, "1% Low", F(r.Low1Fps, "F1"), "最慢 1% 帧平均");
-            Sbc(sb, "0.1% Low", F(r.Low01Fps, "F1"), "最慢 0.1% 帧平均");
+            Sbc(sb, "平均帧率 AVG", F(r.AvgFps, "F1"), "平均帧时间 " + F(r.AvgFtMs, "F2") + " ms", "avg");
+            Sbc(sb, "最大值 MAX", F(r.MaxFps, "F0"), "最高瞬时帧率", "max");
+            Sbc(sb, "最小值 MIN", F(r.MinFps, "F0"), "最低瞬时帧率", "min");
+            Sbc(sb, "1% Low", F(r.Low1Fps, "F1"), "最慢 1% 帧平均", "low1");
+            Sbc(sb, "0.1% Low", F(r.Low01Fps, "F1"), "最慢 0.1% 帧平均", "low01");
             sb.AppendLine("</div>");
 
             sb.AppendLine("<h2>硬件状态</h2><div class=\"hw\">");
             double fpsRingMax = Math.Max(1, r.MaxFps > 0 ? r.MaxFps : r.AvgFps);
+            string cpuName = r.CpuName.Length > 0 ? r.CpuName : "处理器";
+            string gpuName = r.GpuName.Length > 0 ? r.GpuName : "显卡";
             sb.AppendLine("<div class=\"card hwc\"><div class=\"name\">帧率</div><div class=\"rings\"><div class=\"ringbox\">" + RingSvg("平均 FPS", r.AvgFps, fpsRingMax, "FPS", "#38bdf8") + "</div></div><div class=\"subname\">" + (r.Samples.Count > 0 ? (r.Samples[r.Samples.Count - 1].Fps > 0 ? "最近 " + F(r.Samples[r.Samples.Count - 1].Fps, "F0") + " FPS" : "暂无实时帧") : "无采样") + "</div></div>");
-            sb.AppendLine("<div class=\"card hwc\"><div class=\"name\">处理器</div><div class=\"rings\"><div class=\"ringbox\">" + RingSvg("占用率", cpuLoad, 100, "%", "#f5b942") + "</div><div class=\"ringbox\">" + RingSvg("温度", cpuTemp, 100, "°C", "#ff8e7c") + "</div></div><div class=\"subname\">" + H(r.CpuName.Length > 0 ? r.CpuName : "处理器") + "</div></div>");
-            sb.AppendLine("<div class=\"card hwc\"><div class=\"name\">显卡</div><div class=\"rings\"><div class=\"ringbox\">" + RingSvg("D3D 占用", gpuD3d, 100, "%", "#44dd9a") + "</div><div class=\"ringbox\">" + RingSvg("温度", gpuTemp, 100, "°C", "#ff8e7c") + "</div></div><div class=\"subname\">" + H(r.GpuName.Length > 0 ? r.GpuName : "显卡") + "</div></div>");
+            sb.AppendLine("<div class=\"card hwc\"><div class=\"name\">处理器</div><div class=\"rings\"><div class=\"ringbox\">" + RingSvg("占用率", cpuLoad, 100, "%", "#f5b942") + "</div><div class=\"ringbox\">" + RingSvg("温度", cpuTemp, 100, "°C", "#ff8e7c") + "</div></div><div class=\"subname\" title=\"" + H(cpuName) + "\">" + H(cpuName) + "</div></div>");
+            sb.AppendLine("<div class=\"card hwc\"><div class=\"name\">显卡</div><div class=\"rings\"><div class=\"ringbox\">" + RingSvg("D3D 占用", gpuD3d, 100, "%", "#44dd9a") + "</div><div class=\"ringbox\">" + RingSvg("温度", gpuTemp, 100, "°C", "#ff8e7c") + "</div></div><div class=\"subname\" title=\"" + H(gpuName) + "\">" + H(gpuName) + "</div></div>");
             string ramInfo = (Valid(ramUsed) && r.RamTotalMb > 0) ? (ramUsed.ToString("F1", CultureInfo.InvariantCulture) + " / " + (r.RamTotalMb / 1024.0).ToString("F1", CultureInfo.InvariantCulture) + " GB") : "";
             sb.AppendLine("<div class=\"card hwc\"><div class=\"name\">内存</div><div class=\"rings\"><div class=\"ringbox\">" + RingSvg("占用率", ramPct, 100, "%", "#a78bfa") + "</div></div><div class=\"subname\">" + H(ramInfo) + "</div></div>");
             sb.AppendLine("</div>");
@@ -701,7 +740,7 @@ namespace PerfHud
 
             sb.AppendLine("<h2>硬件详情</h2><div class=\"details\">");
             // CPU card
-            sb.AppendLine("<div class=\"card dcard\"><div class=\"dtitle\">处理器</div><div class=\"dsub\">" + H(r.CpuName.Length > 0 ? r.CpuName : "处理器") + "　·　" + r.CpuCores + " 核 / " + r.CpuThreads + " 线程</div><div class=\"grid\">");
+            sb.AppendLine("<div class=\"card dcard\"><div class=\"dtitle\">处理器</div><div class=\"dsub\" title=\"" + H(cpuName) + "\">" + H(cpuName) + "　·　" + r.CpuCores + " 核 / " + r.CpuThreads + " 线程</div><div class=\"grid\">");
             DetailTile(sb, r, "cpu_load", "%", "占用率");
             DetailTile(sb, r, "cpu_temp", "°C", "温度");
             if (Valid(MaxOf(r, "cpu_ccd1")))
@@ -718,10 +757,10 @@ namespace PerfHud
             else DetailTile(sb, r, "cpu_clock", "MHz", "频率");
             DetailTile(sb, r, "cpu_power", "W", "功耗");
             DetailTile(sb, r, "cpu_voltage", "V", "电压");
-            DetailTile(sb, r, "cpu_fan", "RPM", "风扇");
+            DetailTile(sb, r, "cpu_fan", "RPM", "风扇", " wide");
             sb.AppendLine("</div></div>");
             // GPU card
-            sb.AppendLine("<div class=\"card dcard\"><div class=\"dtitle\">显卡</div><div class=\"dsub\">" + H(r.GpuName.Length > 0 ? r.GpuName : "显卡") + (r.VramTotalMb > 0 ? ("　·　显存 " + (r.VramTotalMb / 1024.0).ToString("F0", CultureInfo.InvariantCulture) + " GB") : "") + "</div><div class=\"grid\">");
+            sb.AppendLine("<div class=\"card dcard\"><div class=\"dtitle\">显卡</div><div class=\"dsub\" title=\"" + H(gpuName) + "\">" + H(gpuName) + (r.VramTotalMb > 0 ? ("　·　显存 " + (r.VramTotalMb / 1024.0).ToString("F0", CultureInfo.InvariantCulture) + " GB") : "") + "</div><div class=\"grid\">");
             DetailTile(sb, r, "gpu_d3d", "%", "D3D 占用");
             DetailTile(sb, r, "gpu_total", "%", "Total 占用");
             DetailTile(sb, r, "gpu_temp", "°C", "显卡温度");
@@ -740,12 +779,19 @@ namespace PerfHud
             DetailTile(sb, r, "ram_temp", "°C", "内存温度");
             DetailTile(sb, r, "proc_mem", "GB", "游戏进程内存");
             sb.AppendLine("</div></div>");
-            sb.AppendLine("<div class=\"card dcard\"><div class=\"dtitle\">对局概要</div><div class=\"dsub\">采样点 " + r.Samples.Count + " 个　·　每秒 1 次采集</div><div class=\"meta\">" +
-                "总帧数：<b>" + r.Frames + "</b><br>平均帧率：<b>" + F(r.AvgFps, "F1") + " FPS</b>　平均帧时间：<b>" + F(r.AvgFtMs, "F2") + " ms</b><br>" +
-                "≥33.3 ms 卡顿帧：<b>" + r.Over33 + "</b>　≥50 ms 卡顿帧：<b>" + r.Over50 + "</b><br>" +
-                "帧率范围：<b>" + F(r.MinFps, "F0") + " – " + F(r.MaxFps, "F0") + " FPS</b><br>" +
-                "分辨率：<b>" + (r.ResolutionX > 0 ? (r.ResolutionX + " × " + r.ResolutionY) : "未记录") + "</b>　时长：<b>" + DurationText(r.DurationSeconds) + "</b></div></div>");
+            sb.AppendLine("<div class=\"card dcard\"><div class=\"dtitle\">对局概要</div><div class=\"dsub\">采样点 " + r.Samples.Count + " 个　·　每秒 1 次采集</div><div class=\"meta-grid\">");
+            Kv(sb, "总帧数", r.Frames.ToString(CultureInfo.InvariantCulture));
+            Kv(sb, "采样点", r.Samples.Count + " 个");
+            Kv(sb, "平均帧率", F(r.AvgFps, "F1") + " FPS");
+            Kv(sb, "平均帧时间", F(r.AvgFtMs, "F2") + " ms");
+            Kv(sb, "卡顿帧 ≥33.3 / ≥50 ms", r.Over33 + " / " + r.Over50);
+            Kv(sb, "帧率范围", F(r.MinFps, "F0") + " – " + F(r.MaxFps, "F0") + " FPS");
+            Kv(sb, "分辨率", r.ResolutionX > 0 ? (r.ResolutionX + " × " + r.ResolutionY) : "未记录");
+            Kv(sb, "时长", DurationText(r.DurationSeconds));
             sb.AppendLine("</div></div>");
+            sb.AppendLine("</div>");
+            sb.AppendLine("<div class=\"foot\"><span>PerfHUD 性能报告 · RTSS + HWiNFO</span><span>数据口径：每秒 1 次原始采样 · 帧率按最终输出帧统计</span></div>");
+            sb.AppendLine("</div>");
 
             string json = NewSerializer().Serialize(r);
             sb.AppendLine("<script>var REPORT=" + json + ";");
@@ -797,7 +843,8 @@ function drawChart(ch){
   ctx.beginPath(); started=false; for(var i=0;i<S.length;i++){ var v=metricVal(S[i],m.id); if(v<0) continue; var px=X(S[i].T),py=Y(v); if(!started){ ctx.moveTo(px,py); started=true; } else ctx.lineTo(px,py); }
   ctx.strokeStyle=m.color; ctx.lineWidth=2; ctx.lineJoin='round'; ctx.stroke(); ctx.restore();
   ctx.setLineDash([4,3]); ctx.lineWidth=1;
-  function hline(v,c){ if(v<0) return; var yy=Y(v); ctx.strokeStyle=c; ctx.beginPath(); ctx.moveTo(padL,yy); ctx.lineTo(padL+pw,yy); ctx.stroke(); ctx.setLineDash([]); ctx.fillStyle=c; ctx.font='11px Consolas,monospace'; ctx.fillText(fmt(v,m.dec),padL+pw+6,yy+4); ctx.setLineDash([4,3]); }
+  var labelYs=[];
+  function hline(v,c){ if(v<0) return; var yy=Y(v); ctx.strokeStyle=c; ctx.beginPath(); ctx.moveTo(padL,yy); ctx.lineTo(padL+pw,yy); ctx.stroke(); ctx.setLineDash([]); var ly=yy+4; for(var q=0;q<labelYs.length;q++){ if(Math.abs(ly-labelYs[q])<12) ly=labelYs[q]+(ly>=labelYs[q]?12:-12); } ly=Math.max(11,Math.min(h-5,ly)); labelYs.push(ly); ctx.fillStyle=c; ctx.font='11px Consolas,monospace'; ctx.fillText(fmt(v,m.dec),padL+pw+6,ly); ctx.setLineDash([4,3]); }
   hline(mx,'#4aa8ff'); hline(avg,'#44dd9a'); hline(mn,'#f5b942'); ctx.setLineDash([]);
   // legend
   ch.legend.innerHTML='<span><i style=""background:#4aa8ff""></i>最大值 <b>'+fmt(mx,m.dec)+'</b></span><span><i style=""background:#44dd9a""></i>平均值 <b>'+fmt(avg,m.dec)+'</b></span><span><i style=""background:#f5b942""></i>最小值 <b>'+fmt(mn,m.dec)+'</b></span>';
@@ -812,9 +859,14 @@ initChart('c0','fps'); initChart('c1','cpu_load'); initChart('c2','gpu_d3d');
             return sb.ToString();
         }
 
-        static void Sbc(StringBuilder sb, string label, string val, string sub)
+        static void Sbc(StringBuilder sb, string label, string val, string sub, string cls)
         {
-            sb.AppendLine("<div class=\"card sum\"><div class=\"lb\">" + H(label) + "</div><div class=\"val\">" + val + "</div><div class=\"sub\">" + H(sub) + "</div></div>");
+            sb.AppendLine("<div class=\"card sum " + cls + "\"><div class=\"lb\">" + H(label) + "</div><div class=\"val\">" + val + "</div><div class=\"sub\">" + H(sub) + "</div></div>");
+        }
+
+        static void Kv(StringBuilder sb, string key, string val)
+        {
+            sb.AppendLine("<div class=\"kv\" title=\"" + H(key + "：" + val) + "\"><div class=\"k\">" + H(key) + "</div><div class=\"v\">" + H(val) + "</div></div>");
         }
 
         static void HtmlChart(StringBuilder sb, string id, string metric)
@@ -829,7 +881,7 @@ initChart('c0','fps'); initChart('c1','cpu_load'); initChart('c2','gpu_d3d');
             return max;
         }
 
-        static void DetailTile(StringBuilder sb, SessionReport r, string id, string unit, string label)
+        static void DetailTile(StringBuilder sb, SessionReport r, string id, string unit, string label, string cls = "")
         {
             MetricDef m = ReportMetrics.All[ReportMetrics.IndexOf(id)];
             double sum = 0; int n = 0; double mn = double.MaxValue, mx = double.MinValue;
@@ -843,7 +895,7 @@ initChart('c0','fps'); initChart('c1','cpu_load'); initChart('c2','gpu_d3d');
             }
             string avgTxt = n > 0 ? (sum / n).ToString(m.Decimals > 0 ? "F" + m.Decimals : "F0", CultureInfo.InvariantCulture) : "--";
             string sub = n > 0 ? ("最低 " + mn.ToString(m.Decimals > 0 ? "F" + m.Decimals : "F0", CultureInfo.InvariantCulture) + " / 最高 " + mx.ToString(m.Decimals > 0 ? "F" + m.Decimals : "F0", CultureInfo.InvariantCulture)) : "无数据";
-            sb.AppendLine("<div class=\"tile\"><div class=\"l\">" + H(label) + "</div><div class=\"v\" style=\"color:" + ColorHex(m.Color) + "\">" + avgTxt + " <span style=\"font-size:11px;color:#8ba0be\">" + H(unit) + "</span></div><div class=\"m\">" + sub + "</div></div>");
+            sb.AppendLine("<div class=\"tile" + cls + "\"><div class=\"l\">" + H(label) + "</div><div class=\"v\" style=\"color:" + ColorHex(m.Color) + "\">" + avgTxt + " <span style=\"font-size:11px;color:#8ba0be\">" + H(unit) + "</span></div><div class=\"m\">" + sub + "</div></div>");
         }
 
         static string ColorHex(Color c)
